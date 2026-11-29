@@ -496,11 +496,11 @@ static void check_multi_select_keyboard(cui_ctx *ui) {
 }
 
 static void area(cui_ctx *ui, void *state) {
-    int nodes[3];
+    int nodes[3], revealed;
     cui_scroll(ui, .id = "page", .height = CUI_PX(180), .width = CUI_PX(320), .horizontal = true) {
         cui_box(ui, .height = CUI_PX(80)) {}
         fpas_cui_text_area(ui, "notes", state, 128, NULL, NULL, NULL, NULL, NULL,
-            NULL, NULL, 0, 80, 0, 0, 1, 0, 0, 0, 0, nodes);
+            NULL, NULL, 0, 0, 80, 0, 0, 1, 0, 0, 0, 0, nodes, &revealed);
         cui_box(ui, .width = CUI_PX(520), .height = CUI_PX(400)) {}
     }
 }

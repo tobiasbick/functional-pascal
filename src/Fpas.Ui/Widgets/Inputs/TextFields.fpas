@@ -34,7 +34,7 @@ public type Options = record
   public Enabled: bool := true;
   // Native height and font metrics.
   public ControlSize: B.Size := B.Size.Medium;
-  // Maximum value size in UTF-8 bytes. Password fields support up to 341.
+  // Maximum value size in UTF-8 bytes.
   public MaxUtf8Bytes: int := 255;
   // Explicit native width. Null uses the default width of the active host.
   public Width: L.Extent? := null;

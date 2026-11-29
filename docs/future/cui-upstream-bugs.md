@@ -3,81 +3,6 @@
 The `CUI-NNN` identifiers are local references used by the FPAS adapters.
 Keep the identifiers stable.
 
-<a id="cui-019"></a>
-
-## CUI-019 — Large constant chart ranges produce non-finite geometry
-
-- Upstream: [Issue #174](https://github.com/yappologistic/CUI/issues/174) reports the defect. [PR #175](https://github.com/yappologistic/CUI/pull/175) proposes a fix.
-
-Reproduced on Linux with direct `cui_line_chart_ex` calls at `86d9781`.
-Use one series containing three `1e10f` samples with automatic bounds and reduced
-motion. After `cui_end_frame`, all 20 emitted vertices have non-finite positions.
-The automatic range expands a constant by one; that addition cannot advance
-this single-precision value. The resulting zero range makes the tick step and
-projected geometry invalid. Very small spans and overflowing stacked totals
-also require validation before painting.
-
-The FPAS binding checks that axis ticks can advance within a finite range and
-rejects unrepresentable data before calling CUI. An explicit wider range such
-as zero through `2e10f` renders the constant series using native CUI. This keeps
-the native scaling algorithm unchanged for representable ranges. The native
-chart test retains the direct NaN reproduction without rasterizing it; binding
-tests cover rejection, stacked overflow and the explicit-range alternative.
-
-<a id="cui-020"></a>
-
-## CUI-020 — Removing a visible tag drops hidden tags
-
-- Upstream: [Issue #166](https://github.com/yappologistic/CUI/issues/166) reports the defect. [PR #170](https://github.com/yappologistic/CUI/pull/170) proposes a fix.
-
-At CUI revision `6864776`, the tag editor stores more than 64 tags when
-`max_tags` is zero. It displays the first 64. Removing a visible tag also
-discards the hidden tags. A direct check with 65 short tags leaves 63 after
-one Backspace in an empty draft.
-
-The [FPAS tag input](../ui/gui/inputs/tag-input.md) limits the list to 64
-visible tags. The host applies the same limit to native edits.
-
-<a id="cui-021"></a>
-
-## CUI-021 — A multiline password field displays its text
-
-- Upstream: [Issue #167](https://github.com/yappologistic/CUI/issues/167) reports the defect. [PR #171](https://github.com/yappologistic/CUI/pull/171) proposes a fix.
-
-At CUI revision `6864776`, `cui_textarea` draws plain text when its shared
-`password` option is set. The setting adds a reveal button to the field.
-
-The [FPAS text area](../ui/gui/inputs/text-area.md) accepts plain text.
-Use the [single-line password field](../ui/gui/inputs/text-field.md) for
-masked input.
-
-<a id="cui-022"></a>
-
-## CUI-022 — The gallery loses focus when Next becomes Finish
-
-- Upstream: [Issue #168](https://github.com/yappologistic/CUI/issues/168) reports the defect. [PR #172](https://github.com/yappologistic/CUI/pull/172) proposes a fix.
-
-At CUI revision `6864776`, activate Next with Enter on the Invite team step.
-The gallery replaces the caption with Finish. CUI derives the button ID from
-the caption, so a second Enter does not activate Finish until focus returns.
-
-The [FPAS Navigation page](../ui/gui/navigation/README.md#navigation-gallery-page)
-uses a stable button ID and keeps focus when the caption changes.
-
-<a id="cui-023"></a>
-
-## CUI-023 — The initial tab selection can be outside the viewport
-
-- Upstream: [Issue #169](https://github.com/yappologistic/CUI/issues/169) reports the defect. [PR #173](https://github.com/yappologistic/CUI/pull/173) proposes a fix.
-
-At CUI revision `6864776`, draw a narrow underline strip with four long captions.
-Set the initial index to three. The selected tab stays outside the viewport
-after layout. CUI records the index before it has the dimensions required
-to scroll to the tab.
-
-After layout, switching away and back scrolls the selected tab into view.
-The FPAS binding uses the native viewport. The gallery starts on the first tab.
-
 <a id="cui-024"></a>
 
 ## CUI-024 — Long tooltips can end in incomplete UTF-8
@@ -1567,3 +1492,17 @@ the issue. The same search succeeds with Noto Color Emoji on Linux.
 The [FPAS emoji picker test](../../tests/Fpas.Ui.Gui.Cui.Tests/Inputs/CuiEmojiPickerTests.cs)
 uses the rainbow flag to check that a short history still returns the complete
 selection without losing the previous entry.
+
+<a id="cui-178"></a>
+
+## CUI-178 — Axes near the float limit never end
+
+At CUI revision `40a53ba`, line and bar charts with three samples of `3e38`
+do not return from the frame; `2.5e38` still draws. Values from `-3e38` to
+`3e38` produce only non-finite vertices, because the span exceeds the float
+range. The axis bounds or the span reach the float limit and the tick loop
+cannot end.
+
+The FPAS binding rejects line, bar and scatter values and bounds beyond
+±1e38. The [native chart test](../../src/Fpas.Ui.Gui.Cui/native/tests/charts.c)
+keeps the non-finite reproduction without rasterizing it.

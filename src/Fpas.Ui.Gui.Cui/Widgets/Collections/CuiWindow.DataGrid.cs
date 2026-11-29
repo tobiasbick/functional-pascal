@@ -135,7 +135,7 @@ public sealed partial class CuiWindow
             titles[index] = column.Title;
             widths[index] = column.Width;
             flags[index] = column.Alignment | (column.Sortable ? 8 : 0) |
-                (column.Fixed ? 16 : 0) | (column.Priority << 5);
+                (column.Fixed ? 16 : 0) | (column.Priority << 5) | (column.DescendingFirst ? 8192 : 0);
         }
         return (titles, widths, flags);
     }

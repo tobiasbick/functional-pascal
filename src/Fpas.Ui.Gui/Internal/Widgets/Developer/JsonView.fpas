@@ -4,8 +4,11 @@ unit Fpas.Ui.Gui.Internal.Widgets.Developer.JsonView;
 
 uses Fpas.Ui.Gui.Application as App;
 uses Fpas.Ui.Gui.Cui as Cui;
+uses Fpas.Ui.Gui.Cui.Widgets.Developer as CuiDeveloper;
 uses Fpas.Ui.Gui.Internal.Core.Context as C;
 uses Fpas.Ui.Widgets.Developer.JsonViews as W;
+
+uses System as Sys;
 
 // Presents the native CUI widget.
 // ## Type parameters
@@ -15,21 +18,32 @@ uses Fpas.Ui.Widgets.Developer.JsonViews as W;
 // - `Id`: Stable widget identity.
 // - `Json`: Literal JSON or parse-error example.
 // - `Settings`: Native presentation options.
+// - `OnSelect`: Optional mapping of a newly selected value.
 public procedure Draw of TMsg(
   Frame: C.State of TMsg;
   Id: string;
   Json: string;
-  Settings: W.Options
+  Settings: W.Options;
+  OnSelect: Sys.Func of (W.Selection, TMsg)?
 );
 begin
-  const Valid: bool := Frame.Window.JsonView(
+  const Result: CuiDeveloper.CuiJsonViewResult := Frame.Window.JsonView(
     C.Token('json-view', Id), Json, Settings.ExpandDepth,
-    Settings.MaxHeight, Frame.AcceptInput
+    Settings.MaxHeight, Frame.AcceptInput, Settings.MaxNodes
   );
+  const Path: string? := Result.Path;
+  if Frame.AcceptInput and Result.Changed and Path <> null then
+    case OnSelect of
+      when is Sys.Func of (W.Selection, TMsg) as Notify:
+        Frame.Messages.Add(Notify.Invoke(new W.Selection(Path, Result.Value ?? '')));
+      else
+    end case;
+  end if;
+
   C.Track of TMsg(
     Frame, new App.Control(
       Id, '', 'json-view', new Cui.CuiRectangle(),
-      Frame.AcceptInput, Value := Valid.ToString()
+      Frame.AcceptInput, Value := Result.Valid.ToString()
     )
   );
 end procedure;

@@ -4,7 +4,7 @@
 int fpas_cui_table_begin(cui_ctx *ui, const char *id, const char *const *titles,
     const int *kinds, const float *widths, const int *alignments, const int *sortable, int count,
     int height_kind, float height, int striped, int compact, int selectable, int enabled,
-    int *sort, int *descending, int focus_header, int *headers) {
+    int *sort, int *descending, int focus_header, int *headers, const char *reveal_row) {
     const cui_id key = cui_make_id(ui, id);
     const int node = ui->node_count;
     cui_table_column *cols = cui__frame_alloc(ui, (size_t)count * sizeof *cols);
@@ -12,7 +12,8 @@ int fpas_cui_table_begin(cui_ctx *ui, const char *id, const char *const *titles,
         cols[index] = (cui_table_column){
             .title = cui__frame_strdup(ui, titles[index], -1),
             .width = kinds[index] == 1 ? CUI_GROW(widths[index]) : fpas_extent(kinds[index], widths[index]),
-            .align = (cui_text_align)alignments[index], .sortable = sortable[index] != 0
+            .align = (cui_text_align)alignments[index], .sortable = (sortable[index] & 1) != 0,
+            .descending_first = (sortable[index] & 2) != 0
         };
     }
     cui_table_sort order = { *sort, *descending != 0 };
@@ -24,6 +25,10 @@ int fpas_cui_table_begin(cui_ctx *ui, const char *id, const char *const *titles,
         ui->focus_next_request = cui__hash(&focus_header, sizeof focus_header, key ^ 0x4EADu);
     cui_push_disabled(ui, !enabled);
     cui_table_begin_ex(ui, id, cols, count, &options);
+    struct cui_table_build *table = ui->building.table;
+    /* Rows carry their model keys (see fpas_cui_table_row), so reveal by key, not by position. */
+    if (reveal_row && table && table->scroll)
+        cui__scroll_reveal(ui, table->body, cui__hash_str(reveal_row, table->id ^ 0x20Bu));
     cui_pop_disabled(ui);
     *sort = order.column;
     *descending = order.descending;

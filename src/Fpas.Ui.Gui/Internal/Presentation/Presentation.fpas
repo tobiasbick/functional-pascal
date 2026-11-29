@@ -93,6 +93,7 @@ uses Fpas.Ui.Gui.Internal.Widgets.Conversation.Comment as CommentWidget;
 uses Fpas.Ui.Gui.Internal.Widgets.Conversation.Presence as PresenceWidget;
 uses Fpas.Ui.Gui.Internal.Widgets.Conversation.Reactions as ReactionsWidget;
 uses Fpas.Ui.Gui.Internal.Widgets.Conversation.TypingIndicator as TypingIndicatorWidget;
+uses Fpas.Ui.Gui.Internal.Widgets.Desktop.TitleBar as TitleBarWidget;
 uses Fpas.Ui.Gui.Internal.Widgets.Developer.CodeBlock as CodeBlockWidget;
 uses Fpas.Ui.Gui.Internal.Widgets.Developer.JsonView as JsonViewWidget;
 uses Fpas.Ui.Gui.Internal.Widgets.Display.DotDisplay as DotDisplayWidget;
@@ -270,6 +271,7 @@ uses Fpas.Ui.Widgets.Conversation.ChatMessages as ChatMessages;
 uses Fpas.Ui.Widgets.Conversation.Comments as Comments;
 uses Fpas.Ui.Widgets.Conversation.Presences as Presences;
 uses Fpas.Ui.Widgets.Conversation.Reactions as Reactions;
+uses Fpas.Ui.Widgets.Desktop.TitleBars as TitleBars;
 uses Fpas.Ui.Widgets.Developer.CodeBlocks as CodeBlocks;
 uses Fpas.Ui.Widgets.Developer.JsonViews as JsonViews;
 uses Fpas.Ui.Widgets.Display.DotDisplays as DotDisplays;
@@ -580,7 +582,15 @@ public procedure Draw of TMsg(State: C.State of TMsg);
         _,
         _,
         _
-      ), E.Element.Toolbar(_, _, _, _), E.Element.NodeEditor(_, _, _, _, _, _):
+      ), E.Element.Toolbar(_, _, _, _), E.Element.NodeEditor(_, _, _, _, _, _), E.Element.Board(
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _
+      ):
         Canvas.Draw of TMsg(Current, Node, Visit);
       when E.Element.MenuBar(_, _, _), E.Element.StatusBar(_, _, _), E.Element.DocumentTabs(
         _,
@@ -1547,9 +1557,10 @@ public procedure Draw of TMsg(State: C.State of TMsg);
       when E.Element.JsonView(
         const Id: string,
         const Json: string,
-        const Settings: JsonViews.Options
+        const Settings: JsonViews.Options,
+        const OnSelect: Sys.Func of (JsonViews.Selection, TMsg)?
       ):
-        JsonViewWidget.Draw of TMsg(Current, Id, Json, Settings);
+        JsonViewWidget.Draw of TMsg(Current, Id, Json, Settings, OnSelect);
       when E.Element.Readout(
         const Id: string,
         const Label: string,
@@ -1811,7 +1822,8 @@ public procedure Draw of TMsg(State: C.State of TMsg);
         const Open: bool,
         const Commands: array of Palettes.Command of TMsg,
         const Change: function(bool): TMsg,
-        const Shortcut: bool
+        const Shortcut: bool,
+        const OnQuery: Sys.Func of (string, TMsg)?
       ):
         PaletteWidget.Draw of TMsg(
           Current,
@@ -1821,6 +1833,7 @@ public procedure Draw of TMsg(State: C.State of TMsg);
           Commands,
           Change,
           Shortcut,
+          OnQuery,
           Horizontal,
           Align,
           Visit
@@ -1832,6 +1845,12 @@ public procedure Draw of TMsg(State: C.State of TMsg);
       ):
         GridWidget.Draw of TMsg(Current, Settings, Children, Visit);
         return;
+      when E.Element.TitleBar(
+        const Id: string,
+        const Children: array of E.Element of TMsg,
+        const Settings: TitleBars.Options
+      ):
+        TitleBarWidget.Draw of TMsg(Current, Id, Children, Settings, Visit);
       when E.Element.Card(
         const Id: string, const Children: array of E.Element of TMsg, const Settings: Cards.Options,
         const Activate: (Sys.Func of TMsg)?

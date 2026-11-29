@@ -36,7 +36,7 @@ if(BUILD_SHARED_LIBS)
     target_compile_definitions(cui PUBLIC CUI_SHARED PRIVATE CUI_BUILDING)
 endif()
 if(MSVC)
-    target_compile_options(cui PRIVATE /Gy /Gw /W4 /wd4100 /wd4201 /wd4204 /wd4221 /wd4244 /wd4267 /wd4305 /wd4996 /utf-8)
+    target_compile_options(cui PRIVATE /Gy /Gw /W4 /wd4100 /wd4201 /wd4204 /wd4221 /wd4244 /wd4267 /wd4305 /wd4456 /wd4996 /utf-8)
     target_compile_definitions(cui PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()
     target_compile_options(cui PRIVATE -ffunction-sections -fdata-sections -Wall -Wextra

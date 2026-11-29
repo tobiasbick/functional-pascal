@@ -9,6 +9,7 @@ uses Fpas.Ui.Internal.Validation.Core.ChartChecks as C;
 uses Fpas.Ui.Internal.Validation.Core.Checks as R;
 uses Fpas.Ui.Internal.Validation.Core.LayoutRules as LR;
 uses Fpas.Ui.Styles as S;
+uses Fpas.Ui.Widgets.Canvas.Boards as Boards;
 uses Fpas.Ui.Widgets.Canvas.CanvasControls as Rail;
 uses Fpas.Ui.Widgets.Canvas.FormatBars as Format;
 uses Fpas.Ui.Widgets.Canvas.LiveCursors as Live;
@@ -381,6 +382,60 @@ begin
         if not Pins[Link.FromPin].Output or Pins[Link.ToPin].Output then
           R.Reject(Path, 'A link must connect an output to an input.');
         end if;
+      end for;
+    when E.Element.Board(
+      const Id: string,
+      const Transform: Nodes.View,
+      const Items: array of Boards.Item of TMsg,
+      const Links: array of Boards.Link,
+      _,
+      const Settings: Boards.Options,
+      _
+    ):
+      const Path: string := At(Id, 'board');
+      View(Transform, Path);
+      C.Distance(Settings.MinimumZoom, Path);
+      C.Distance(Settings.MaximumZoom, Path);
+      C.Distance(Settings.Snap, Path);
+      LR.CheckExtent(Settings.Width, Profile, Path);
+      LR.CheckExtent(Settings.Height, Profile, Path);
+      const Ids: Lists.HashSet of int := new Lists.HashSet of int();
+      for Item: Boards.Item of TMsg in Items do
+        if not Ids.Add(Item.Id) then
+          R.Reject(Path, 'Board item IDs must be unique.');
+        end if;
+
+        Finite(Item.Bounds.X, Path);
+        Finite(Item.Bounds.Y, Path);
+        C.Distance(Item.Bounds.Width, Path);
+        C.Distance(Item.Bounds.Height, Path);
+        Finite(Item.BorderWidth, Path);
+        Finite(Item.Radius, Path);
+        C.Distance(Item.Padding, Path);
+        C.Distance(Item.MinimumWidth, Path);
+        C.Distance(Item.MinimumHeight, Path);
+        C.Color(Item.Fill, Path);
+        C.Color(Item.Border, Path);
+        for Part: E.Element of TMsg in Item.Content do
+          case Part of
+            when E.Element.Board(_, _, _, _, _, _, _):
+              R.Reject(Path, 'Boards do not nest.');
+            else
+          end case;
+
+          Visit(Part, Path);
+        end for;
+      end for;
+
+      const LinkIds: Lists.HashSet of int := new Lists.HashSet of int();
+      for Link: Boards.Link in Links do
+        if not LinkIds.Add(Link.Id) or not Ids.Contains(Link.From) or not Ids.Contains(Link.To) then
+          R.Reject(Path, 'Board lines need unique IDs and existing items.');
+        end if;
+
+        Text(Link.Label, Path);
+        C.Distance(Link.Width, Path);
+        C.Color(Link.Color, Path);
       end for;
     else
   end case;

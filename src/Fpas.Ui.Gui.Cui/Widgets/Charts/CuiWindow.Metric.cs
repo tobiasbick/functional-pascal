@@ -1,5 +1,6 @@
 // [Documentation](../../../../docs/ui/gui/overview/metric.md)
 using Fpas.Ui.Gui.Cui.Interop;
+using Fpas.Ui.Gui.Cui.Widgets.Charts;
 
 namespace Fpas.Ui.Gui.Cui;
 
@@ -15,8 +16,9 @@ public sealed partial class CuiWindow
     /// <param name="widthKind">Native bridge width kind.</param>
     /// <param name="width">Logical width or percentage.</param>
     /// <param name="lowerIsBetter">Whether a decrease is favorable.</param>
+    /// <param name="color">Color of the value; automatic keeps the text color.</param>
     public unsafe void Metric(string label, string value, float delta, string deltaLabel,
-        float[] spark, string icon, int widthKind, float width, bool lowerIsBetter)
+        float[] spark, string icon, int widthKind, float width, bool lowerIsBetter, CuiChartColor color = default)
     {
         CheckFrame();
         CheckExtent(widthKind, width, nameof(width));
@@ -25,11 +27,12 @@ public sealed partial class CuiWindow
         Utf8.Validate(deltaLabel, nameof(deltaLabel));
         Utf8.Validate(icon, nameof(icon));
         ArgumentNullException.ThrowIfNull(spark);
+        CheckChartColor(color);
         if (!float.IsFinite(delta)) throw new ArgumentOutOfRangeException(nameof(delta));
         foreach (float sample in spark)
             if (!float.IsFinite(sample)) throw new ArgumentOutOfRangeException(nameof(spark));
         fixed (float* samples = spark)
             NativeMethods.Metric(context, label, value, delta, Optional(deltaLabel), samples,
-                spark.Length, Optional(icon), widthKind, width, lowerIsBetter ? 1 : 0);
+                spark.Length, Optional(icon), widthKind, width, lowerIsBetter ? 1 : 0, color.Palette, color.Rgba);
     }
 }

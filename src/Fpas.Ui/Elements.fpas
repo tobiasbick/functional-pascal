@@ -42,6 +42,7 @@ uses Fpas.Ui.Widgets.Audio.VoiceOrbs as VoiceOrbs;
 uses Fpas.Ui.Widgets.Audio.VoiceSessions as VoiceSessions;
 uses Fpas.Ui.Widgets.Audio.VoiceWaves as VoiceWaves;
 uses Fpas.Ui.Widgets.Audio.Waveforms as Waveforms;
+uses Fpas.Ui.Widgets.Canvas.Boards as Boards;
 uses Fpas.Ui.Widgets.Canvas.CanvasControls as CanvasControls;
 uses Fpas.Ui.Widgets.Canvas.Canvases as Canvases;
 uses Fpas.Ui.Widgets.Canvas.FormatBars as FormatBars;
@@ -95,6 +96,7 @@ uses Fpas.Ui.Widgets.Desktop.DocumentTabs as Documents;
 uses Fpas.Ui.Widgets.Desktop.MenuBars as MenuBars;
 uses Fpas.Ui.Widgets.Desktop.SplitViews as SplitViews;
 uses Fpas.Ui.Widgets.Desktop.StatusBars as StatusBars;
+uses Fpas.Ui.Widgets.Desktop.TitleBars as TitleBars;
 uses Fpas.Ui.Widgets.Desktop.Toolbars as Toolbars;
 uses Fpas.Ui.Widgets.Developer.ApiExplorers as ApiExplorers;
 uses Fpas.Ui.Widgets.Developer.Blames as Blames;
@@ -477,7 +479,7 @@ public type Element of TMsg = variant
   // Native code block.
   CodeBlock(Id: string; Code: string; Settings: CodeBlocks.Options);
   // Native json view.
-  JsonView(Id: string; Json: string; Settings: JsonViews.Options);
+  JsonView(Id: string; Json: string; Settings: JsonViews.Options; OnSelect: Sys.Func of (JsonViews.Selection, TMsg)?);
   // Native readout.
   Readout(Id: string; Label: string; Value: string; Settings: Readouts.Options);
   // Native dot display.
@@ -608,8 +610,12 @@ public type Element of TMsg = variant
   SplitView(Id: string; Ratio: float; First: Element of TMsg; Second: Element of TMsg; Changed: function(float): TMsg; Settings: SplitViews.Options);
   // Native docking workspace with movable panels.
   Dockspace(Id: string; Panels: array of Dockspaces.Panel of TMsg; Settings: Dockspaces.Options; Changed: Sys.Func of (string, TMsg)?);
+  // Native app-drawn title bar with the app's controls.
+  TitleBar(Id: string; Children: array of Element of TMsg; Settings: TitleBars.Options);
   // Native CUI Toolbar element.
   Toolbar(Id: string; Items: array of Toolbars.Item; Changed: function(Toolbars.Event): TMsg; Settings: Toolbars.Options);
+  // Native board of items joined by lines.
+  Board(Id: string; Viewport: NodeEditors.View; Items: array of Boards.Item of TMsg; Links: array of Boards.Link; Changed: function(Boards.Event): TMsg; Settings: Boards.Options; Menu: Sys.Func of (Boards.Target, array of Menus.Entry of TMsg)?);
   // Native CUI NodeEditor element.
   NodeEditor(Id: string; Viewport: NodeEditors.View; Nodes: array of NodeEditors.Node of TMsg; Links: array of NodeEditors.Link; Changed: function(NodeEditors.Event): TMsg; Settings: NodeEditors.Options);
   // Native Problems widget.
@@ -709,7 +715,7 @@ public type Element of TMsg = variant
   // Native tab bar.
   TabBar(Id: string; Items: array of TabBars.Item; Selected: int; Change: function(int): TMsg; Settings: TabBars.Options);
   // Native searchable modal command palette.
-  CommandPalette(Id: string; Base: Element of TMsg; Open: bool; Commands: array of Palettes.Command of TMsg; Change: function(bool): TMsg; UseShortcut: bool);
+  CommandPalette(Id: string; Base: Element of TMsg; Open: bool; Commands: array of Palettes.Command of TMsg; Change: function(bool): TMsg; UseShortcut: bool; OnQuery: Sys.Func of (string, TMsg)?);
   // Lay children out along one axis in order.
   Stack(Children: array of Element of TMsg; Horizontal: bool; Settings: L.Flow);
   // Place graphical children on top of each other using native CUI layout.

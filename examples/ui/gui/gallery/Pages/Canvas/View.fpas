@@ -23,6 +23,7 @@ uses Gallery.Shared.Strings as Strings;
 uses GuiGallery.Pages.Canvas.Picture as Picture;
 uses GuiGallery.Pages.Canvas.SampleBounds as SampleBounds;
 uses GuiGallery.Pages.Canvas.State as State;
+uses GuiGallery.Pages.Canvas.TripBoard as TripBoard;
 uses GuiGallery.Shared.Sections as G;
 uses System as Sys;
 uses System.Collections.Generic as Lists;
@@ -360,6 +361,12 @@ begin
       Strings.Get('Heading.LiveCursorsAndCanvasControlsHint')
     ),
     Canvas(Model, Colors),
+    G.Heading of State.Msg(Strings.Get('Heading.Board'), Strings.Get('Heading.BoardHint')),
+    B.Button of State.Msg(
+      'board-start-over', 'Start over', State.Msg.StartOver,
+      new B.Options(Variant := S.ButtonVariant.Outline, Icon := Glyph($E148))
+    ),
+    TripBoard.View(Model),
     G.Heading of State.Msg(
       Strings.Get('Heading.ResultCardAndSelectionBar'),
       Strings.Get('Heading.ResultCardAndSelectionBarHint')

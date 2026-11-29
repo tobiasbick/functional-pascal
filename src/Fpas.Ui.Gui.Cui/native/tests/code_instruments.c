@@ -117,16 +117,18 @@ static bool code_scroll_behavior(void) {
 
 static bool json(bool adapter) {
     cui_ctx *ui = context();
+    const char *path, *value;
+    int changed;
     const char *invalid[] = { "1e", "-", "01", "\"\\q\"", "\"\\u12x4\"" };
     bool ok = true;
     cui_begin_frame(ui, .016f);
     for (size_t i = 0; i < sizeof invalid / sizeof *invalid; ++i) {
-        const bool valid = adapter ? fpas_cui_json_view(ui, "json", invalid[i], 2, 0, 1)
+        const bool valid = adapter ? fpas_cui_json_view(ui, "json", invalid[i], 2, 0, 0, 1, &path, &value, &changed)
             : cui_json_view(ui, "json", invalid[i]);
         if (valid) fprintf(stderr, "%s accepted malformed JSON: %s\n", adapter ? "FPAS" : "CUI", invalid[i]);
         ok &= !valid;
     }
-    ok &= adapter ? fpas_cui_json_view(ui, "valid", "[-2.5e+3,\"\\u00e9\"]", 2, 0, 1)
+    ok &= adapter ? fpas_cui_json_view(ui, "valid", "[-2.5e+3,\"\\u00e9\"]", 2, 0, 0, 1, &path, &value, &changed)
         : cui_json_view(ui, "valid", "[-2.5e+3,\"\\u00e9\"]");
     cui_end_frame(ui);
     cui_destroy(ui);
@@ -136,9 +138,11 @@ static bool json(bool adapter) {
 /** Captures the viewer bounds and the root row's relative scroll position. */
 static cui_rect json_frame(cui_ctx *ui, const char *id, const char *source, int depth,
     float maximum, bool enabled, bool enclosing, float elapsed, float *row_y) {
+    const char *path, *value;
+    int changed;
     cui_begin_frame(ui, elapsed);
     if (enclosing) cui_scroll_begin(ui, &(cui_scroll_opts){ .id = "page", .height = CUI_PX(200) });
-    fpas_cui_json_view(ui, id, source, depth, maximum, enabled);
+    fpas_cui_json_view(ui, id, source, depth, maximum, 0, enabled, &path, &value, &changed);
     const int outer = fpas_cui_last_node(ui);
     if (enclosing) { cui_gap(ui, 240); cui_scroll_end(ui); }
     cui_end_frame(ui);

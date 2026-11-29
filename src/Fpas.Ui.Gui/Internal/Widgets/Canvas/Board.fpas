@@ -1,0 +1,207 @@
+// [Documentation](../../../../../docs/ui/gui/canvas-and-bars/board.md)
+
+unit Fpas.Ui.Gui.Internal.Widgets.Canvas.Board;
+
+uses Fpas.Ui.Elements as E;
+uses Fpas.Ui.Gui.Cui.Widgets.Canvas as CuiCanvas;
+uses Fpas.Ui.Gui.Cui.Widgets.Editors as CuiEditors;
+uses Fpas.Ui.Gui.Cui.Widgets.Overlays as CuiOverlays;
+uses Fpas.Ui.Gui.Internal.Core.Context as C;
+uses Fpas.Ui.Gui.Internal.Core.Parts as P;
+uses Fpas.Ui.Gui.Internal.Core.Values as Enc;
+uses Fpas.Ui.Gui.Internal.Data.CanvasData as Data;
+uses Fpas.Ui.Gui.Internal.Data.ChartData as Colors;
+uses Fpas.Ui.Gui.Internal.Layout.Sizing as Size;
+uses Fpas.Ui.Gui.Internal.Widgets.Overlays.Menu as MenuWidget;
+uses Fpas.Ui.Layout as L;
+uses Fpas.Ui.Widgets.Canvas.Boards as D;
+uses Fpas.Ui.Widgets.Editors.NodeEditors as N;
+uses Fpas.Ui.Widgets.Overlays.Menus as M;
+
+uses System as Sys;
+
+// Reports what the board did since the last frame, right after it begins.
+procedure Report of TMsg(Frame: C.State of TMsg; Changed: function(D.Event): TMsg);
+begin
+  var Value: CuiCanvas.CuiBoardEvent := new CuiCanvas.CuiBoardEvent();
+  while Frame.Window.BoardEvent(CuiCanvas.CuiBoardEventKind.ItemDeleted, out Value) do
+    Frame.Messages.Add(Changed(D.Event.Delete(Value.First)));
+  end while;
+
+  while Frame.Window.BoardEvent(CuiCanvas.CuiBoardEventKind.LinkRemoved, out Value) do
+    Frame.Messages.Add(Changed(D.Event.Unlink(Value.First)));
+  end while;
+
+  while Frame.Window.BoardEvent(CuiCanvas.CuiBoardEventKind.LabelChanged, out Value) do
+    Frame.Messages.Add(Changed(D.Event.Relabel(Value.First, Value.Text ?? '')));
+  end while;
+
+  while Frame.Window.BoardEvent(CuiCanvas.CuiBoardEventKind.LinkCreated, out Value) do
+    Frame.Messages.Add(Changed(D.Event.Connect(Value.First, Value.Second)));
+  end while;
+
+  while Frame.Window.BoardEvent(CuiCanvas.CuiBoardEventKind.LinkDropped, out Value) do
+    Frame.Messages.Add(Changed(D.Event.Drop(Value.First, Value.X, Value.Y)));
+  end while;
+
+  while Frame.Window.BoardEvent(CuiCanvas.CuiBoardEventKind.Activated, out Value) do
+    Frame.Messages.Add(Changed(D.Event.Activate(Value.First, Value.X, Value.Y)));
+  end while;
+end procedure;
+
+// Draws the context menu offered after the board, as the tree table does.
+procedure DrawMenu of TMsg(
+  Frame: C.State of TMsg;
+  Id: string;
+  Token: string;
+  Build: Sys.Func of (D.Target, array of M.Entry of TMsg);
+  Enabled: bool
+);
+begin
+  const MenuId: string := Id + '/menu';
+  var Target: CuiCanvas.CuiBoardTarget := new CuiCanvas.CuiBoardTarget();
+  const Open: bool := Frame.Window.BeginBoardMenu(Token, Enabled, out Target);
+  const Entries: array of M.Entry of TMsg := if Open then
+    Build.Invoke(new D.Target(Target.Item, Target.Link, Target.X, Target.Y))
+  else
+    []
+  end if;
+  const Prepared: MenuWidget.Rows := MenuWidget.Prepare of TMsg(
+    'board-menu',
+    MenuId,
+    Entries,
+    not Frame.PaintingClosed
+  );
+  const Result: CuiOverlays.CuiMenuResult := Frame.Window.EndBoardMenu(
+    Prepared.Entries,
+    Prepared.Tokens
+  );
+  MenuWidget.Report of TMsg(Frame, 'board-menu', MenuId, 'Context menu', Entries, Enabled, Result);
+end procedure;
+
+// Presents CUI's native board.
+// ## Type parameters
+// - `TMsg`: Application message type.
+// ## Parameters
+// - `Frame`: Current presentation frame.
+// - `Id`: Stable widget identity.
+// - `Viewport`: Current pan and zoom.
+// - `Items`: Items and their content.
+// - `Links`: Current lines.
+// - `Changed`: Maps native proposals to messages.
+// - `Settings`: Native widget settings.
+// - `Menu`: Optional context menu builder.
+// - `Visit`: Presents item content.
+public procedure Draw of TMsg(
+  Frame: C.State of TMsg;
+  Id: string;
+  Viewport: N.View;
+  Items: array of D.Item of TMsg;
+  Links: array of D.Link;
+  Changed: function(D.Event): TMsg;
+  Settings: D.Options;
+  Menu: Sys.Func of (D.Target, array of M.Entry of TMsg)?;
+  Visit: procedure(E.Element of TMsg, C.State of TMsg, bool, L.Alignment)
+);
+begin
+  const Role: string := 'board';
+  const Token: string := C.Token(Role, Id);
+  const Enabled: bool := Frame.AcceptInput and Settings.Enabled;
+  const Width: Size.NativeExtent := Size.Extent(Settings.Width);
+  const Height: Size.NativeExtent := Size.Extent(Settings.Height);
+  if Frame.Window.BeginBoard(
+    Token,
+    Data.View(Viewport),
+    Width.Kind,
+    Width.Value,
+    Height.Kind,
+    Height.Value,
+    Settings.MinimumZoom,
+    Settings.MaximumZoom,
+    Settings.Snap,
+    Enc.Bits(Enabled, 1) or Enc.Bits(Settings.HideGrid, 2) or Enc.Bits(Settings.Minimap, 4)
+    or Enc.Bits(Settings.DragSelects, 8) or Enc.Bits(Settings.ReadOnly, 16)
+    or Enc.Bits(not Settings.Connect, 32)
+  )
+  then
+    if Enabled then
+      Report of TMsg(Frame, Changed);
+    end if;
+
+    const ContentFrame: C.State of TMsg := Frame with
+      AcceptInput := Enabled;
+      Interactive := Frame.Interactive and Settings.Enabled;
+    end with;
+    for Item: D.Item of TMsg in Items do
+      var Bounds: CuiCanvas.CuiBoardRect := new CuiCanvas.CuiBoardRect(
+        Item.Bounds.X, Item.Bounds.Y, Item.Bounds.Width, Item.Bounds.Height
+      );
+      const Native: CuiCanvas.CuiBoardItemOptions := new CuiCanvas.CuiBoardItemOptions(
+        cast Item.Tone as int,
+        Colors.Color(Item.Fill),
+        Colors.Color(Item.Border),
+        Item.BorderWidth,
+        Item.Radius,
+        Item.Padding,
+        Item.MinimumWidth,
+        Item.MinimumHeight,
+        Item.FixedSize,
+        Item.Locked
+      );
+      if Frame.Window.BeginBoardItem(Item.Id, ref Bounds, Native) then
+        for Child: E.Element of TMsg in Item.Content do
+          Visit(Child, ContentFrame, false, L.Alignment.Default);
+        end for;
+
+        Frame.Window.EndBoardItem();
+      end if;
+
+      if Enabled and (Bounds.X <> Item.Bounds.X or Bounds.Y <> Item.Bounds.Y
+        or Bounds.Width <> Item.Bounds.Width or Bounds.Height <> Item.Bounds.Height)
+      then
+        Frame.Messages.Add(
+          Changed(
+            D.Event.Move(Item.Id, new D.Rect(Bounds.X, Bounds.Y, Bounds.Width, Bounds.Height))
+          )
+        );
+      end if;
+    end for;
+
+    for Link: D.Link in Links do
+      discard Frame.Window.BoardLink(
+        Link.Id,
+        Link.From,
+        Link.To,
+        new CuiCanvas.CuiBoardLinkOptions(
+          cast Link.Path as int,
+          cast Link.Dash as int,
+          cast Link.StartCap as int,
+          cast Link.EndCap as int,
+          if Link.Label = '' and not Link.EditableLabel then
+            null
+          else
+            Link.Label
+          end if,
+          Link.EditableLabel,
+          Link.Width,
+          Colors.Color(Link.Color),
+          cast Link.Tone as int
+        )
+      );
+    end for;
+
+    const Next: CuiEditors.CuiNodeView := Frame.Window.EndBoard();
+    P.Root of TMsg(Frame, Id, Role, '', Enabled, Next.Zoom.ToString());
+    if Enabled and (Next.X <> Viewport.X or Next.Y <> Viewport.Y or Next.Zoom <> Viewport.Zoom) then
+      Frame.Messages.Add(Changed(D.Event.Pan(new N.View(Next.X, Next.Y, Next.Zoom))));
+    end if;
+  end if;
+
+  case Menu of
+    when is Sys.Func of (D.Target, array of M.Entry of TMsg) as Build:
+      DrawMenu of TMsg(Frame, Id, Token, Build, Enabled);
+    else
+  end case;
+end procedure;
+
+end unit;

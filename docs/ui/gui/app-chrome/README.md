@@ -7,6 +7,7 @@ These widgets and commands require the GUI host.
 
 | Widget | When to use it |
 | --- | --- |
+| [Title bar](title-bar.md) | Draw the window's top row with the app's controls beside the window buttons. |
 | [Menu bar](menu-bar.md) | Group application commands in menus. |
 | [Document tabs](document-tabs.md) | Select, close and reorder open documents. |
 | [Status bar](status-bar.md) | Present progress, state and clickable status items. |

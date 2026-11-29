@@ -92,12 +92,11 @@ begin
     V.Target.Terminal,
     'Graphical profile'
   );
-  Reject(
+  discard V.Prepare of string(
     SearchFields.SearchField of string(
-      'query', '', Identity, new SearchFields.Options(Password := true, MaxUtf8Bytes := 342)
+      'query', '', Identity, new SearchFields.Options(Password := true, MaxUtf8Bytes := 4096)
     ),
-    V.Target.Graphical,
-    'at most 341 bytes'
+    V.Target.Graphical
   );
   discard V.Prepare of string(
     TextAreas.TextArea of string('about', '', Identity),
@@ -106,6 +105,14 @@ begin
   Reject(
     TextAreas.TextArea of string('about', '', Identity, new TextAreas.Options(Prefix := 'About:')),
     V.Target.Terminal, 'Graphical profile'
+  );
+  Reject(
+    TextAreas.TextArea of string('about', '', Identity, new TextAreas.Options(Password := true)),
+    V.Target.Terminal, 'Graphical profile'
+  );
+  discard V.Prepare of string(
+    TextAreas.TextArea of string('about', '', Identity, new TextAreas.Options(Password := true)),
+    V.Target.Graphical
   );
   Reject(
     TextAreas.TextArea of string('about', 'line' + cast 13 as char, Identity),

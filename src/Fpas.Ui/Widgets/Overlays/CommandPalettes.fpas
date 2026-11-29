@@ -4,6 +4,8 @@ unit Fpas.Ui.Widgets.Overlays.CommandPalettes;
 
 uses Fpas.Ui.Elements as E;
 
+uses System as Sys;
+
 // A command searchable by title.
 // ## Type parameters
 // - `TMsg`: Application message type.
@@ -30,6 +32,9 @@ end record;
 // - `Commands`: Commands in display order.
 // - `OnOpenChange`: Maps a proposed visibility change to a message.
 // - `UseShortcut`: Whether the primary modifier plus K toggles the overlay.
+// - `OnQueryChange`: Optional graphical mapping of the search text when it changes, for a command
+//   made from the text, such as opening a pasted link. Put such a command first: equal matches keep
+//   their order.
 // ## Returns
 // The command palette element.
 public function CommandPalette of TMsg(
@@ -38,11 +43,14 @@ public function CommandPalette of TMsg(
   Open: bool;
   Commands: array of Command of TMsg;
   OnOpenChange: function(bool): TMsg;
-  UseShortcut: bool := true
+  UseShortcut: bool := true;
+  OnQueryChange: Sys.Func of (string, TMsg)? := null
 ): E.Element of TMsg;
 requires Id <> '';
 begin
-  return (E.Element of TMsg).CommandPalette(Id, Base, Open, Commands, OnOpenChange, UseShortcut);
+  return (E.Element of TMsg).CommandPalette(
+    Id, Base, Open, Commands, OnOpenChange, UseShortcut, OnQueryChange
+  );
 end function;
 
 end unit;

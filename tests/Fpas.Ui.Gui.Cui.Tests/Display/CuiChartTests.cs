@@ -177,7 +177,8 @@ public sealed class CuiChartTests
         Assert.Throws<ArgumentOutOfRangeException>(() => window.LineChart("bad", data, options with { Format = new(1000) }));
         Assert.Throws<ArgumentOutOfRangeException>(() => window.LineChart("bad", [new("Palette", [1], new(7))], options));
         Assert.Throws<ArgumentOutOfRangeException>(() => window.LineChart("bad", [new("Overflow", [float.MaxValue, -float.MaxValue])], options));
-        Assert.Throws<ArgumentOutOfRangeException>(() => window.LineChart("bad", [new("Constant", [1e10f, 1e10f, 1e10f])], options));
+        Assert.Throws<ArgumentOutOfRangeException>(() => window.LineChart("bad", [new("Near limit", [3e38f, 3e38f, 3e38f])], options));
+        Assert.Throws<ArgumentOutOfRangeException>(() => window.BarChart("bad", [new("Near limit", [3e38f])], options));
         Assert.Throws<ArgumentOutOfRangeException>(() => window.BarChart("bad", [new("A", [float.MaxValue]), new("B", [float.MaxValue])],
             options with { Stacked = true, Minimum = 0, Maximum = 100 }));
         Assert.Throws<ArgumentException>(() => window.DonutChart("bad", [1, 2], ["Only one"]));
@@ -190,8 +191,8 @@ public sealed class CuiChartTests
         Assert.Throws<ArgumentOutOfRangeException>(() => window.PatternMeter("bad", Enumerable.Repeat(new CuiMeterPart("Part", 1), 33).ToArray(), new()));
         window.LineChart("safe", data, options with { Format = new(2, "%n %s ", " %"), Annotations = [new(2, 1, 2, "%n", "%s")] });
         window.BarChart("empty", [], options);
-        window.LineChart("large", [new("Constant", [1e10f, 1e10f, 1e10f])],
-            options with { Minimum = 0, Maximum = 2e10f, Height = 60 });
+        window.LineChart("large", [new("Constant", [1e10f, 1e10f, 1e10f])], options with { Height = 60 });
+        window.LineChart("narrow", [new("Narrow", [1e10f, 10000001024f, 1e10f])], options with { Height = 60 });
         window.DonutChart("zero", [0, 0], ["A", "B"]);
         window.PatternMeter("empty-meter", [], new());
         window.EndColumn(); window.Present();

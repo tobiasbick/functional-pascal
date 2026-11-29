@@ -37,6 +37,9 @@ public type Options = record
   public MinimumHeight: int := 0;
   // Whether to disable interactive resizing and native maximization.
   public FixedSize: bool := false;
+  // On Windows, replace the system caption with the view's `TitleBars.TitleBar`, which then shows
+  // the window buttons. Other platforms keep their title bar. Draw a title bar in every view.
+  public CustomTitleBar: bool := false;
   // Linux desktop identity, matching the .desktop filename without its suffix.
   public AppId: string := '';
   // Whether to render even when there is no input or animation.
@@ -64,7 +67,8 @@ begin
     Settings.AppId,
     Settings.NoVsync,
     Settings.Hidden,
-    cast Settings.ReadingDirection as int
+    cast Settings.ReadingDirection as int,
+    Settings.CustomTitleBar
   );
 end function;
 

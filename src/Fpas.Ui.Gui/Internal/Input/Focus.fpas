@@ -328,7 +328,7 @@ begin
       if Settings.Enabled and (Preferred = null or Preferred = Id) then
         return Id;
       end if;
-    when E.Element.CommandPalette(_, const Base: E.Element of TMsg, const Open: bool, _, _, _):
+    when E.Element.CommandPalette(_, const Base: E.Element of TMsg, const Open: bool, _, _, _, _):
       if not Open then
         return First of TMsg(Base, Prepared, Preferred);
       end if;
@@ -962,6 +962,8 @@ begin
       if Settings.Enabled and Action <> null and (Preferred = null or Preferred = Part) then
         return Part;
       end if;
+    when E.Element.TitleBar(_, const Children: array of E.Element of TMsg, _):
+      return FirstInChildren of TMsg(Children, Prepared, Preferred);
     when E.Element.Card(
       const Id: string, const Children: array of E.Element of TMsg, const Settings: Cards.Options,
       const Activate: (Sys.Func of TMsg)?

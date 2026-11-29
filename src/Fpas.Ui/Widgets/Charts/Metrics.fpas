@@ -4,6 +4,7 @@ unit Fpas.Ui.Widgets.Charts.Metrics;
 
 uses Fpas.Ui.Elements as E;
 uses Fpas.Ui.Layout as L;
+uses Fpas.Ui.Widgets.Charts.Charts as Charts;
 
 // Appearance of a native metric tile.
 public type Options = record
@@ -19,6 +20,8 @@ public type Options = record
   public Width: L.Extent := L.Extent.Fill;
   // Treat a decrease as favorable.
   public LowerIsBetter: bool := false;
+  // Color of the value, for a reading whose state matters more than its change. Automatic keeps the text color.
+  public Color: Charts.Color := Charts.Color.Automatic;
 end record;
 
 // Draws a native metric with an optional trend and sparkline.

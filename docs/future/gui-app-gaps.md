@@ -27,11 +27,11 @@ Font coverage and bidirectional editing are separate concerns.
   separately. [CUI limitations][limitations] ·
   [FPAS platform limits](../ui/gui/desktop.md#publishing-and-platform-limits)
 
-## Deferred window chrome
+## Window chrome
 
-The [optional title bar](cui-titlebar.md) arrives upstream in two pull
-requests. The vendored CUI revision has the platform hooks but not yet the
-`cui_title_bar` component.
+The [title bar](../ui/gui/app-chrome/title-bar.md) replaces the caption on
+Windows only. The [remaining title bar work](cui-titlebar.md) covers the X11
+frame, a runtime toggle and macOS.
 
 [apps]: https://github.com/yappologistic/CUI/blob/f9597a30d3bba4f7ef3e0f918e31c28bdcd4d2a3/docs/apps.md
 [recipes]: https://github.com/yappologistic/CUI/blob/f9597a30d3bba4f7ef3e0f918e31c28bdcd4d2a3/docs/recipes.md

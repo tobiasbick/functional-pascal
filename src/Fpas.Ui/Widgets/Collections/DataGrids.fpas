@@ -18,6 +18,8 @@ public type Column = record
   public Align: T.Alignment := T.Alignment.Start;
   // Whether the header proposes sorting.
   public Sortable: bool := false;
+  // Whether the first click on the header sorts high to low, as for counts, sizes and dates.
+  public DescendingFirst: bool := false;
   // Whether the width is fixed.
   public Fixed: bool := false;
   // Positive priorities hide first, starting with the largest.

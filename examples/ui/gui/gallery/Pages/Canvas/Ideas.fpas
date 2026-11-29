@@ -1,0 +1,90 @@
+// [Documentation](../../../../../../docs/ui/gui/canvas-and-bars/board.md)
+
+unit GuiGallery.Pages.Canvas.Ideas;
+
+uses Fpas.Ui.Styles as S;
+uses Fpas.Ui.Widgets.Canvas.Boards as Boards;
+
+// An idea on the trip board.
+public type Idea = record
+  // Board item identity.
+  public Id: int;
+  // Rectangle in canvas points.
+  public Bounds: Boards.Rect;
+  // Editable title.
+  public Title: string;
+  // Optional note under the title.
+  public Note: string := '';
+  // Background tone.
+  public Tone: S.Tone := S.Tone.Neutral;
+  // Whether the item is drawn as a pill.
+  public Pill: bool := false;
+end record;
+
+// A line between two ideas.
+public type Line = record
+  // Board line identity.
+  public Id: int;
+  // The idea the line leaves.
+  public From: int;
+  // The idea the line enters.
+  public To: int;
+  // Editable label.
+  public Label: string := '';
+  // Whether the line is dashed.
+  public Dashed: bool := false;
+end record;
+
+// The ideas the board starts with, as in the CUI gallery.
+// ## Returns
+// The weekend trip in five ideas.
+public function StartIdeas(): array of Idea;
+begin
+  return [
+    new Idea(
+      0,
+      new Boards.Rect(250.0F, 120.0F, 180.0F, 0.0F),
+      'Weekend trip',
+      'Two nights, by train',
+      S.Tone.Accent
+    ),
+    new Idea(
+      1,
+      new Boards.Rect(20.0F, 24.0F, 170.0F, 0.0F),
+      'Where',
+      'Lake or mountains?',
+      S.Tone.Info
+    ),
+    new Idea(2, new Boards.Rect(20.0F, 220.0F, 170.0F, 0.0F), 'Packing', '', S.Tone.Teal),
+    new Idea(
+      3,
+      new Boards.Rect(500.0F, 24.0F, 170.0F, 0.0F),
+      'Budget',
+      'About 400 for two',
+      S.Tone.Warning
+    ),
+    new Idea(
+      4,
+      new Boards.Rect(480.0F, 230.0F, 230.0F, 0.0F),
+      'Ask Kate about the cabin',
+      '',
+      S.Tone.Neutral,
+      true
+    )
+  ];
+end function;
+
+// The lines the board starts with, as in the CUI gallery.
+// ## Returns
+// Four lines from the trip to its parts and from the budget to the cabin question.
+public function StartLines(): array of Line;
+begin
+  return [
+    new Line(1, 0, 1, 'decide first'),
+    new Line(2, 0, 2),
+    new Line(3, 0, 3),
+    new Line(4, 3, 4, '', true)
+  ];
+end function;
+
+end unit;

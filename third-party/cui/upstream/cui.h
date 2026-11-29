@@ -419,6 +419,8 @@ typedef enum cui_key {
     CUI_KEY_MINUS, CUI_KEY_EQUAL, CUI_KEY_COMMA, CUI_KEY_PERIOD, CUI_KEY_SLASH,
     CUI_KEY_F1, CUI_KEY_F2, CUI_KEY_F3, CUI_KEY_F4, CUI_KEY_F5, CUI_KEY_F6,
     CUI_KEY_F7, CUI_KEY_F8, CUI_KEY_F9, CUI_KEY_F10, CUI_KEY_F11, CUI_KEY_F12,
+    CUI_KEY_LEFT_BRACKET, CUI_KEY_RIGHT_BRACKET, CUI_KEY_SEMICOLON,
+    CUI_KEY_APOSTROPHE, CUI_KEY_BACKSLASH, CUI_KEY_GRAVE,
     CUI_KEY_COUNT
 } cui_key;
 
@@ -583,7 +585,8 @@ CUI_API cui_vec2 cui_mouse_pos(cui_ctx *ui);
 CUI_API bool cui_mouse_down(cui_ctx *ui, cui_mouse_button b);
 CUI_API bool cui_mouse_clicked(cui_ctx *ui, cui_mouse_button b);
 /* True when a text field has keyboard focus (so the app should not treat
- * typing as shortcuts). */
+ * typing as shortcuts). Safe to call at any point in a frame, including before
+ * the focused text field is built. */
 CUI_API bool cui_wants_keyboard(cui_ctx *ui);
 CUI_API bool cui_wants_mouse(cui_ctx *ui);
 
@@ -1247,6 +1250,7 @@ typedef struct cui_metric_opts {
     const char *icon;
     cui_size width;
     bool lower_is_better;       /* build times, errors, latency: a fall is good news, shown in green */
+    cui_color color;            /* the value's color, e.g. CUI_COLOR_DANGER while a count needs attention; unset: the text color */
 } cui_metric_opts;
 CUI_API void cui_metric_ex(cui_ctx *ui, const char *label, const char *value, const cui_metric_opts *opts);
 
@@ -1293,6 +1297,7 @@ typedef struct cui_table_column {
     cui_size width;            /* default fill */
     cui_text_align align;
     bool sortable;
+    bool descending_first;     /* the first click sorts high to low, as counts, sizes and dates are read */
 } cui_table_column;
 
 typedef struct cui_table_sort { int column; bool descending; } cui_table_sort;
@@ -1308,6 +1313,10 @@ typedef struct cui_table_opts {
 CUI_API bool cui_table_begin_ex(cui_ctx *ui, const char *id, const cui_table_column *columns, int column_count, const cui_table_opts *opts);
 /* Begin a row. Returns true when the row is clicked. */
 CUI_API bool cui_table_row(cui_ctx *ui, bool selected);
+/* Between cui_table_begin and cui_table_end: keeps row `row` (0 for the first cui_table_row
+ * call) in view with the least movement, as cui_scroll_reveal does, from the latest layout.
+ * Only a table with `height` scrolls; others, and a row not laid out yet, are left alone. */
+CUI_API void cui_table_reveal_row(cui_ctx *ui, int row);
 /* Next cell; put any components inside, or use cui_table_cell_text. */
 CUI_API void cui_table_cell(cui_ctx *ui);
 CUI_API void cui_table_cell_text(cui_ctx *ui, const char *text);
@@ -1455,6 +1464,10 @@ typedef struct cui_command {
 /* Spotlight style command palette. Returns the index of the chosen command,
  * or -1. Open it with a shortcut: if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_K)) open = true; */
 CUI_API int cui_command_palette(cui_ctx *ui, bool *open, const cui_command *commands, int count);
+/* The text typed into the palette's search field, or "" while it is closed. Call it in the same
+ * id scope as cui_command_palette; before that call it is the text as of the last frame. The
+ * string is the palette's own and changes with its next call. */
+CUI_API const char *cui_command_palette_query(cui_ctx *ui);
 
 /* ------------------------------------------------------------------------ */
 /* More components                                                          */
@@ -1682,6 +1695,7 @@ typedef struct cui_grid_column {
     bool fixed;                /* not resizable */
     int priority;              /* 0 always shown; when the grid is too narrow, columns with a
                                 * priority hide, the highest number first, until the rest fit */
+    bool descending_first;     /* the first click sorts high to low, as counts, sizes and dates are read */
 } cui_grid_column;
 typedef struct cui_grid_opts {
     int _;
@@ -1956,8 +1970,17 @@ typedef struct cui_json_opts {
     int _;
     int expand_depth;          /* levels of the tree that start open, default 2 */
     float max_height;          /* points; taller content scrolls. 0 shows everything */
+    int max_nodes;             /* the most values a document may hold before it shows as too large, default 4096 */
 } cui_json_opts;
 CUI_API bool cui_json_view_ex(cui_ctx *ui, const char *id, const char *json, const cui_json_opts *opts);
+/* The node a click selected in the JSON viewer, NULL until one is. Its path is dotted keys with
+ * [i] for array items, ["..."] for a key that isn't a plain name, and "" for the root:
+ * "items[2].name". Its value is a string's text without the quotes and with its escapes
+ * decoded, a number, true, false or null as written, or the JSON text of an object or array.
+ * Call them in the same id scope as cui_json_view. Before that call in a frame they answer the
+ * selection as of the last frame. The strings are the viewer's own and change with its next call. */
+CUI_API const char *cui_json_view_selected_path(cui_ctx *ui, const char *id);
+CUI_API const char *cui_json_view_selected_value(cui_ctx *ui, const char *id);
 
 /* ---- Markdown view ---- */
 
@@ -3462,6 +3485,147 @@ CUI_API bool cui_node_deleted(cui_ctx *ui, int *node_id);
 #define cui_node_content(ui)                 CUI__SCOPE(cui_node_content_begin(ui), cui_node_content_end(ui))
 #endif
 
+/* ---- Board ---- */
+
+/* Board: boxes placed freely on a canvas that pans and zooms, joined by
+ * lines, for mind maps, concept maps and whiteboards. You own the items (an
+ * id and a rectangle in canvas points each) and the links; the board moves
+ * and resizes the rectangles you pass and reports what the user did.
+ * Read what it reports right after cui_board_begin, so an item you remove is
+ * not built in that frame:
+ *
+ *     static cui_node_view view;
+ *     if (cui_board_begin(ui, "map", &view, .height = CUI_PX(480))) {
+ *         int id;
+ *         while (cui_board_item_deleted(ui, &id)) remove_item(id);
+ *         while (cui_board_link_removed(ui, &id)) remove_link(id);
+ *         for (each item it)
+ *             cui_board_item(ui, it->id, &it->rect, .tone = it->tone) {
+ *                 cui_inline_edit(ui, "##title", it->title, sizeof it->title);
+ *             }
+ *         for (each link l) cui_board_link(ui, l->id, l->from, l->to);
+ *         cui_board_end(ui);
+ *     }
+ *
+ * Any component goes inside an item, except another board (boards do not
+ * nest: cui_board_begin returns false inside one): it is laid out at 100%
+ * and scaled with the view, and stays interactive at any zoom. Strings and
+ * other data it shows must live until the end of the frame, as for every
+ * component.
+ * Mouse: the wheel zooms around the pointer; dragging the empty canvas pans
+ * it (Shift or Ctrl, Command on macOS, and drag draws a marquee; with .drag_selects the other
+ * way round), as do the middle button and Space and drag. Drag an item to
+ * move it with the rest of the selection, its edges and corners to resize
+ * it. Click an item or a line to select it, Shift or Ctrl (Command) to add. A
+ * hovered item shows a handle on each side: drag one onto another item to
+ * join them (cui_board_link_created), or onto the empty canvas to ask for
+ * a new item there (cui_board_link_dropped). Double-click an item or the
+ * empty canvas for cui_board_activated.
+ * Keyboard: Tab moves between items, arrows move the selection (Shift for
+ * a point), Alt and an arrow go along a line to the item joined that way,
+ * Delete removes the selection, Ctrl+A (Command+A) selects all, Esc clears, F fits,
+ * + - and 0 zoom, Shift+F10 opens the context menu. The view is the node editor's: cui_canvas_controls and
+ * cui_live_cursors work with it. */
+typedef enum cui_board_path {
+    CUI_BOARD_CURVE = 0,       /* leaves and enters the sides facing each other, in a soft curve */
+    CUI_BOARD_STRAIGHT,        /* from centre to centre, cut at the edges */
+    CUI_BOARD_ELBOW            /* between the sides facing each other in right angles, with rounded corners */
+} cui_board_path;
+typedef enum cui_board_dash { CUI_BOARD_SOLID = 0, CUI_BOARD_DASHED, CUI_BOARD_DOTTED } cui_board_dash;
+typedef enum cui_board_cap {
+    CUI_BOARD_CAP_NONE = 0,
+    CUI_BOARD_CAP_ARROW,       /* a filled arrowhead touching the item */
+    CUI_BOARD_CAP_DOT          /* a dot on the item's edge */
+} cui_board_cap;
+typedef struct cui_board_opts {
+    int _;
+    cui_size width, height;    /* default: fill the width, 480 tall */
+    float min_zoom, max_zoom;  /* default 0.1 .. 4 */
+    float snap;                /* moved and resized items land on this grid step, in canvas points, when dropped; 0 off */
+    bool no_grid;
+    bool minimap;              /* an overview in the bottom right corner; click or drag it to move there */
+    bool drag_selects;         /* dragging the empty canvas draws a marquee and Shift and drag pans */
+    bool read_only;            /* pan, zoom and select only: nothing moves, resizes, is deleted or joined */
+    bool no_connect;           /* no handles on the items: lines are not made from the board */
+} cui_board_opts;
+CUI_API bool cui_board_begin_ex(cui_ctx *ui, const char *id, cui_node_view *view, const cui_board_opts *opts);
+CUI_API void cui_board_end(cui_ctx *ui);
+/* An item at *rect in canvas points, moved and resized in place. A width of
+ * 0 is 160; a height of 0 follows the content. Returns true when the item is
+ * in view: build its content then and call cui_board_item_end (the macro
+ * does both); otherwise it is only drawn as a box in the minimap and its
+ * lines still meet it. */
+typedef struct cui_board_item_opts {
+    int _;
+    cui_color fill;            /* background; unset: `tone`. Content keeps the theme's text colors, so pick a light fill in a light theme */
+    cui_tone tone;             /* background as a light tint of a tone of the theme when `fill` is unset; NEUTRAL: the surface */
+    cui_color border;          /* unset: from the fill's tone */
+    float border_width;        /* default 1; negative for none */
+    float radius;              /* corner radius, default the theme's control radius; negative: a pill */
+    float pad;                 /* space around the content, default 12 */
+    float min_width, min_height;   /* resizing stops here, default 64 x 32 */
+    bool fixed_size;           /* the edges do not resize it */
+    bool locked;               /* cannot be moved, resized or deleted; it can still be selected */
+} cui_board_item_opts;
+CUI_API bool cui_board_item_begin_ex(cui_ctx *ui, int item_id, cui_rect *rect, const cui_board_item_opts *opts);
+CUI_API void cui_board_item_end(cui_ctx *ui);
+/* Inside a board: the item is selected. */
+CUI_API bool cui_board_selected(cui_ctx *ui, int item_id);
+/* A line between two items, drawn under them. Returns true while it is selected. */
+typedef struct cui_board_link_opts {
+    int _;
+    cui_board_path path;
+    cui_board_dash dash;
+    cui_board_cap start_cap;   /* at the `from` item; default none */
+    cui_board_cap end_cap;     /* at the `to` item; default none */
+    const char *label;         /* text in a pill halfway along the line; `NULL` for none */
+    char *label_edit;          /* an editable label instead: a click edits it in place, Enter or a click elsewhere keeps it,
+                                * Esc puts it back; empty, it shows only while the line is selected */
+    size_t label_cap;          /* size of `label_edit` in bytes */
+    float width;               /* points at 100%, default 1.5 */
+    cui_color color;           /* unset: `tone` */
+    cui_tone tone;             /* NEUTRAL: the strong border color */
+} cui_board_link_opts;
+CUI_API bool cui_board_link_ex(cui_ctx *ui, int link_id, int from_item, int to_item, const cui_board_link_opts *opts);
+/* What the user deleted, one id per call; call them right after
+ * cui_board_begin. Delete is weighed against the frame it was pressed in (its
+ * items, their locks and its lines) and reported in the next one. Deleting an
+ * item also removes its lines. */
+CUI_API bool cui_board_item_deleted(cui_ctx *ui, int *item_id);
+CUI_API bool cui_board_link_removed(cui_ctx *ui, int *link_id);
+/* A line whose `label_edit` was changed and kept, one per call, reported in the frame after; call
+ * it right after cui_board_begin, like the events below. */
+CUI_API bool cui_board_label_changed(cui_ctx *ui, int *link_id);
+/* A line pulled from an item's handle and dropped on another item: add it if you want it.
+ * The board does not report a second line between the same two items. */
+CUI_API bool cui_board_link_created(cui_ctx *ui, int *from_item, int *to_item);
+/* A line pulled from an item's handle and dropped on the empty canvas at (*x, *y), canvas
+ * points: the place for a new item joined to it. */
+CUI_API bool cui_board_link_dropped(cui_ctx *ui, int *from_item, float *x, float *y);
+/* An item double-clicked or given Enter, with (*x, *y) the canvas point clicked (its centre for
+ * Enter), reported in the frame after; *item_id -1 for a double click on the empty canvas: the
+ * place for a new item. */
+CUI_API bool cui_board_activated(cui_ctx *ui, int *item_id, float *x, float *y);
+/* What a board's context menu was opened on: an item or a line (-1 when not one), and the
+ * canvas point. A right click opens it (selecting what it was on), as does Shift+F10 for the
+ * selected item or line. */
+typedef struct cui_board_target {
+    int item;                  /* the item, or -1 */
+    int link;                  /* the line, or -1; both -1 on the empty canvas */
+    float x, y;                /* canvas points */
+} cui_board_target;
+/* The context menu of board `id` (after cui_board_end): true while it is open, with what it
+ * is for in *target; fill it with cui_menu_item and friends, then call cui_board_menu_end.
+ * A board whose caller builds no menu opens none. */
+CUI_API bool cui_board_menu_begin(cui_ctx *ui, const char *id, cui_board_target *target);
+CUI_API void cui_board_menu_end(cui_ctx *ui);
+#ifndef __cplusplus
+#define cui_board_begin(ui, id, view, ...) cui_board_begin_ex((ui), (id), (view), CUI__OPTS(cui_board_opts, __VA_ARGS__))
+#define cui_board_item(ui, id, rect, ...)  CUI__SCOPE_IF(cui_board_item_begin_ex((ui), (id), (rect), CUI__OPTS(cui_board_item_opts, __VA_ARGS__)), cui_board_item_end(ui))
+#define cui_board_link(ui, id, a, b, ...)  cui_board_link_ex((ui), (id), (a), (b), CUI__OPTS(cui_board_link_opts, __VA_ARGS__))
+#define cui_board_menu(ui, id, target)     CUI__SCOPE_IF(cui_board_menu_begin((ui), (id), (target)), cui_board_menu_end(ui))
+#endif
+
 /* ------------------------------------------------------------------------ */
 /* App chrome: menu bar, toolbar, status bar, document tabs                 */
 /* ------------------------------------------------------------------------ */
@@ -3564,6 +3728,35 @@ CUI_API bool cui_status_bar_item_ex(cui_ctx *ui, const char *label, const cui_st
 /* A small progress bar with an optional label. value is 0..1. */
 typedef struct cui_status_progress_opts { int _; const char *label; bool indeterminate; float width; } cui_status_progress_opts;
 CUI_API void cui_status_bar_progress_ex(cui_ctx *ui, float value, const cui_status_progress_opts *opts);
+
+/* Title bar: the top row of a window that draws its own title bar (cui_app_desc.custom_title_bar),
+ * with an optional icon and title, then the app's controls, and the window buttons (minimize,
+ * maximize or restore, close) at the end. Its empty space and its title move the window, and a
+ * double click there maximizes or restores it, as on the system's title bar. The bar is 40 points
+ * high: give the controls in it CUI_SIZE_SM. Like the other bars it has no fill of its own and a
+ * hairline under it. The title and the window buttons dim while the window is in the background.
+ * Where the system draws the title bar (macOS, X11, Wayland, SDL2, GLFW, an app without custom_title_bar)
+ * it is the same bar without window buttons, so one layout serves both.
+ *
+ * A sidebar can reach up into the title bar: put a segment with .no_window_buttons at the top of
+ * the sidebar and the main one at the top of the content beside it. Each segment moves the
+ * window; up to four make up the title bar of one frame.
+ *
+ *     cui_title_bar(ui, "title", .icon = CUI_ICON_NOTEBOOK_PEN, .title = "Notes") {
+ *         cui_search(ui, "find", query, sizeof query, .size = CUI_SIZE_SM, .width = CUI_PX(240));
+ *         cui_spacer(ui);
+ *         if (cui_icon_button(ui, CUI_ICON_SETTINGS, .size = CUI_SIZE_SM, .tooltip = "Settings")) ...
+ *     }
+ */
+typedef struct cui_title_bar_opts {
+    int _;
+    const char *icon;          /* before the title, in the accent color */
+    const char *title;         /* the app's or the document's name */
+    bool no_border;            /* no hairline under the bar */
+    bool no_window_buttons;    /* a segment over a sidebar: the window buttons are in another one */
+} cui_title_bar_opts;
+CUI_API void cui_title_bar_begin(cui_ctx *ui, const char *id, const cui_title_bar_opts *opts);
+CUI_API void cui_title_bar_end(cui_ctx *ui);
 
 /* Document tabs: editor style tabs. Clicking selects (*selected is
  * updated), the x or a middle click asks to close, dragging reorders, and
@@ -3965,8 +4158,9 @@ CUI_API void cui_hex_view_goto(cui_ctx *ui, const char *id, size_t offset);
  * The spans need to be valid only during the call. color_key picks the color
  * (0: hashed from the name), so the same function keeps its color.
  *
- * Mouse: the wheel zooms around the pointer, Shift+wheel or a sideways scroll
- * pans, drag pans (sideways and, for deep stacks, up and down). Click selects
+ * Mouse: wheel scrolls overflowing rows; on the ruler or when all rows fit it
+ * zooms at the pointer. Ctrl/Cmd+vertical wheel zooms; Shift+wheel or a sideways
+ * scroll pans time. Drag pans sideways and up/down. Click selects
  * a span (empty space clears), double-click zooms to fit it (on empty space:
  * fits everything). Hover shows a tooltip: name, duration and its share of
  * the parent (or of the view, at depth 0).
@@ -4304,8 +4498,9 @@ CUI_API int cui_seed_field_ex(cui_ctx *ui, const char *label, uint32_t *seed, bo
  * selected keys to move them, by whole frames (hold Shift to move freely);
  * double-click a row to add a key there (on the curve, so the motion is
  * kept); drag a clip to move it, its ends to trim it; click a track name to
- * select its keys. The wheel zooms time around the pointer, Shift+wheel or a
- * sideways scroll pans, the wheel over the track list scrolls the rows, and
+ * select its keys. Wheel scrolls the track list or overflowing rows. On the
+ * time ruler or when all rows fit in the plot, it zooms at the pointer.
+ * Ctrl/Cmd+vertical wheel zooms anywhere, Shift+wheel or sideways scroll pans time, and
  * a middle-button drag pans both ways. Hovering a key shows its time and
  * value.
  * Keys when focused: Left/Right step the playhead a frame (Shift: 10),
@@ -4659,8 +4854,10 @@ CUI_API cui_waterfall_result cui_waterfall_ex(cui_ctx *ui, const char *id, const
 
 /* A tracing timeline: one lane per thread, process or service, each with its
  * nested spans, on one time ruler, with markers (frames, GC pauses, deploys)
- * drawn across every lane. Wheel zooms around the pointer, Shift+wheel or a
- * drag pans, click selects a span, Shift+drag measures a time range. A lane's
+ * drawn across every lane. Wheel scrolls the gutter or overflowing rows; the
+ * ruler, marker strip and a plot whose rows fit zoom at the pointer. Ctrl/Cmd
+ * plus vertical wheel zooms anywhere. Shift+wheel or sideways scroll pans time. Drag
+ * pans, click selects a span, Shift+drag measures a time range. A lane's
  * name folds it. Keys: Left and Right step through the selected span's lane,
  * + and - zoom, F fits, Esc clears. Spans must be sorted by track, depth and
  * start (cui_trace_sort), with no overlap within a depth of a track. Like the
@@ -5365,6 +5562,9 @@ CUI_API void cui_request_component_focus(cui_ctx *ui, cui_id id);
 CUI_API bool cui_component_has_input(cui_ctx *ui, cui_id id);
 /* Current owner, including built-ins. Ownership alone does not imply eligibility. */
 CUI_API cui_id cui_focused_id(cui_ctx *ui);
+/* Request keyboard focus for any focusable control by id (takes effect when
+ * that control is next built; pass 0 to clear focus). */
+CUI_API void cui_focus_id(cui_ctx *ui, cui_id id);
 CUI_API bool cui_window_focused(cui_ctx *ui);
 
 /* Whether `id` has keyboard focus with its ring showing; for a painter. */
@@ -5617,6 +5817,7 @@ CUI_API const cui_draw_data *cui_get_draw_data(cui_ctx *ui);
 #define cui_toolbar_radio(ui, id, icons, n, index, ...) cui_toolbar_radio_ex((ui), (id), (icons), (n), (index), CUI__OPTS(cui_toolbar_radio_opts, __VA_ARGS__))
 #define cui_toolbar_primary(ui, icon, ...)  cui_toolbar_primary_ex((ui), (icon), CUI__OPTS(cui_tool_opts, __VA_ARGS__))
 #define cui_toolbar_cycle(ui, id, items, n, index, ...) cui_toolbar_cycle_ex((ui), (id), (items), (n), (index), CUI__OPTS(cui_tool_opts, __VA_ARGS__))
+#define cui_title_bar(ui, id, ...)          CUI__SCOPE(cui_title_bar_begin((ui), (id), CUI__OPTS(cui_title_bar_opts, __VA_ARGS__)), cui_title_bar_end(ui))
 #define cui_status_bar(ui, id, ...)         CUI__SCOPE(cui_status_bar_begin((ui), (id), CUI__OPTS(cui_status_bar_opts, __VA_ARGS__)), cui_status_bar_end(ui))
 #define cui_status_bar_text(ui, text, ...)  cui_status_bar_text_ex((ui), (text), CUI__OPTS(cui_status_item_opts, __VA_ARGS__))
 #define cui_status_bar_item(ui, label, ...) cui_status_bar_item_ex((ui), (label), CUI__OPTS(cui_status_item_opts, __VA_ARGS__))
@@ -5957,19 +6158,22 @@ CUI_API bool cui_gl_is_software(const cui_gl_renderer *r);
 
 /* The platform's GPU renderer: the draw data the OpenGL renderer takes (vertices, indices,
  * commands), drawn the same way with the same shader, into the window's own swapchain or
- * layer. One per platform: Direct3D 12 on Windows, Vulkan on Linux, Metal on
+ * layer. One per platform: Direct3D 12 on Windows, Vulkan on Linux (X11, Wayland), Metal on
  * macOS. */
 typedef struct cui_gpu_renderer cui_gpu_renderer;
 
 /* Linux: the window cui_gpu_create takes. The app keeps width and height
- * (pixels) current and keeps it alive as long as the renderer. */
+ * (pixels) current and keeps it alive as long as the renderer. For a Wayland
+ * window, wl_surface is set and display is the wl_display *: the app sets the
+ * surface's scale or viewport, the renderer only attaches pictures of that size. */
 typedef struct cui_x11_window {
-    void *display;              /* Display * */
+    void *display;              /* Display *, or wl_display * */
     unsigned long window;       /* Window (X11) */
     int width, height;
+    void *wl_surface;           /* wl_surface * (Wayland); NULL for an X11 window */
 } cui_x11_window;
 
-/* window: an HWND, on Linux a cui_x11_window *, on macOS an NSWindow * (its
+/* window: an HWND, on Linux a cui_x11_window * (X11 or Wayland), on macOS an NSWindow * (its
  * content view gets a CAMetalLayer). NULL when the device or window cannot be set up. CUI_GPU
  * set to part of an adapter's name (e.g. "nvidia") picks the GPU. */
 CUI_API cui_gpu_renderer *cui_gpu_create(void *window, bool vsync);

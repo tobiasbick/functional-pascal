@@ -28,7 +28,7 @@ static void table(cui_ctx *ui, bool bridge, int *header, int *row) {
         const float weight[] = { 1 };
         int sort = 0, desc = 0;
         int node = fpas_cui_table_begin(ui, "table", titles, kind, weight, align, sortable, 1,
-            0, 0, 0, 0, 1, 1, &sort, &desc, -1, header);
+            0, 0, 0, 0, 1, 1, &sort, &desc, -1, header, NULL);
         fpas_cui_table_row(ui, "row", 0, 1, 0, row);
         fpas_cui_table_cell(ui, "Entry");
         fpas_cui_table_row_end(ui);
@@ -111,7 +111,7 @@ static bool check_table_row_identity(void) {
         cui_begin_frame(ui, .016f);
         int sort = -2, descending = 0, target_node = -1;
         const int table = fpas_cui_table_begin(ui, "table", titles, kinds, widths, aligns, sortable, 1,
-            0, 0, 0, 0, 1, 1, &sort, &descending, -1, NULL);
+            0, 0, 0, 0, 1, 1, &sort, &descending, -1, NULL, NULL);
         for (int index = 0; index < 2; ++index) {
             const bool reordered = (frame >= 1 && frame < 4) || frame >= 7;
             const bool original = index == (reordered ? 1 : 0);
@@ -162,7 +162,7 @@ static bool check_table_readonly_hover(void) {
             int table_node = -1, sort = -2, descending = 0, row_node = -1;
             if (bridge) {
                 table_node = fpas_cui_table_begin(ui, "table", titles, kinds, widths, aligns, sortable, 2,
-                    2, 130, 1, 1, 0, 1, &sort, &descending, -1, NULL);
+                    2, 130, 1, 1, 0, 1, &sort, &descending, -1, NULL, NULL);
             } else cui_table_begin_ex(ui, "table", columns, 2, &options);
             for (int i = 0; i < 3; ++i) {
                 int row;
@@ -366,8 +366,9 @@ static bool check_palette_close(bool bridge) {
         if (bridge) {
             unsigned int owner;
             int visible = open, panel, query, row;
+            const char *text;
             selected = fpas_cui_command_palette(ui, "palette", &visible, 1,
-                titles, empty, empty, empty, 1, &owner, &panel, &query, &row);
+                titles, empty, empty, empty, 1, &owner, &panel, &query, &row, &text);
             if (frame == 10) shown = panel >= 0 && query >= 0;
         } else {
             selected = cui_command_palette(ui, &open, &command, 1);

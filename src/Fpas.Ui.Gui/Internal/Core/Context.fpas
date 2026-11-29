@@ -61,6 +61,8 @@ public type State of TMsg = record
   public PreserveCanvasFocus: bool := false;
   // One-presentation scroll targets staged by owner commands.
   public ScrollTargets: C.Dictionary of (string, float)? := null;
+  // One-presentation table rows to reveal, by table ID, staged by owner commands.
+  public RowReveals: C.Dictionary of (string, string)? := null;
 end record;
 
 // Retires completion observations for animations removed from a successful owner frame.

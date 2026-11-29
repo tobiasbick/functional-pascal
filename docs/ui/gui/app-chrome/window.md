@@ -110,6 +110,8 @@ updates that count.
 Keep the position only to pass it back. A place on a monitor that is no longer
 there is left to the system, and the size is clamped to CUI's minimum window
 size. A fixed-size window ignores maximize requests.
+`CustomTitleBar` replaces the Windows caption with the view's
+[title bar](title-bar.md); other platforms keep their title bar.
 On X11 the window manager carries out state changes in its own time, so
 a new state can take a few frames to show. A window manager without EWMH
 support ignores them. Wayland lets a window neither read nor choose its place.

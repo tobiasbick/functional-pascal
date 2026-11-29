@@ -41,7 +41,7 @@ end unit;
 
 | Option | Default or requirement |
 | --- | --- |
-| `Columns` | Provide a heading per column. `Width` defaults to `Fill`, `Grow` to 1, `Align` to `Start`, and `Sortable` to false. |
+| `Columns` | Provide a heading per column. `Width` defaults to `Fill`, `Grow` to 1, `Align` to `Start`, and `Sortable` and `DescendingFirst` to false. |
 | `Rows` | Pass the rows in display order with stable IDs and one cell per column. `Cell.Text` draws literal text. `Cell.Content` holds graphical children. |
 | `Order / OnSort` | Both default to null. Pair the current Sort with a callback when using sortable headings. Column -1 means unsorted. |
 | `OnSelect` | Optional callback receiving the row ID. The model sets each row's Selected flag. |
@@ -70,14 +70,20 @@ Use the built-in string formatting functions before passing a value to `Cell.Tex
 
 ## Interaction
 
-Activate a sortable heading to propose a column and direction. Sort the rows
-in the update and pass them back with the new sort. Keep each row ID stable
+Activate a sortable heading to propose a column and direction. Another
+column proposes ascending order, or descending order when its `DescendingFirst`
+is true, as for counts, sizes and dates. The sorted column proposes the
+reverse order. Sort the rows in the update and pass them back with the new sort. Keep each row ID stable
 across sorting so focus follows the row. Store selection by row ID in the model
 to preserve the selected record. Use `HeaderId(Id, Index)` to address a heading
 for focus.
 
 Tab reaches sortable headings and selectable rows. Enter and Space activate
 the focused control. Rows still show native hover when `OnSelect` is absent.
+
+With a viewport height, return `Fpas.Ui.Gui.Scrolls.RevealRow of TMsg(Id, RowId)`
+from the update that changes the selection. The next view scrolls the least
+that shows the row from the previous layout; a visible row keeps its place.
 
 Use a data grid to build rows of a large collection on demand. The row
 factory maps each display position to its record and returns a stable row ID.
@@ -96,6 +102,7 @@ factory maps each display position to its record and returns a stable row ID.
 
 ## Source files
 
+- [Descending-first and row reveal tests](../../../../tests/Fpas.Ui.Gui.Cui.Tests/Display/CuiTableOrderTests.cs)
 - [PeopleTable.fpas](../../../../examples/ui/gui/gallery/Shared/PeopleTable.fpas) supplies the sample people, headings and stable sort to both galleries.
 
 - `src/Fpas.Ui.Gui/Internal/Widgets/Collections/`

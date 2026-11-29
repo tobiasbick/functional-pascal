@@ -13,14 +13,7 @@ uses Fpas.Ui.Widgets.Inputs.TextFields as F;
 uses System as Sys;
 uses System.Text as Text;
 
-procedure CheckValue(
-  Value: string;
-  Capacity: int;
-  Size: B.Size;
-  Password: bool;
-  Multiline: bool;
-  At: string
-);
+procedure CheckValue(Value: string; Capacity: int; Size: B.Size; Multiline: bool; At: string);
 begin
   R.CheckText(Value, At + '/value');
   if Multiline then
@@ -31,8 +24,8 @@ begin
     R.Reject(At, 'A single-line editor requires a single-line value.');
   end if;
 
-  if Capacity <= 0 or Capacity >= Sys.Array.MaxLength or (Password and Capacity > 341) then
-    R.Reject(At, 'A text editor requires a valid UTF-8 capacity, at most 341 bytes for passwords.');
+  if Capacity <= 0 or Capacity >= Sys.Array.MaxLength then
+    R.Reject(At, 'A text editor requires a valid UTF-8 capacity.');
   end if;
 
   if Text.Encoding.UTF8.GetByteCount(Value) > Capacity then
@@ -110,7 +103,7 @@ begin
     discard Identify(F.RevealId(Id), At + '/reveal');
   end if;
 
-  CheckValue(Value, Settings.MaxUtf8Bytes, Settings.ControlSize, Settings.Password, false, At);
+  CheckValue(Value, Settings.MaxUtf8Bytes, Settings.ControlSize, false, At);
   CheckChrome(
     Settings.Label, Settings.Placeholder, Settings.Icon, Settings.Hint, Settings.Error,
     Settings.Prefix, Settings.Suffix, At
@@ -150,7 +143,7 @@ begin
     discard Identify(S.RevealId(Id), At + '/reveal');
   end if;
 
-  CheckValue(Value, Settings.MaxUtf8Bytes, Settings.ControlSize, Settings.Password, false, At);
+  CheckValue(Value, Settings.MaxUtf8Bytes, Settings.ControlSize, false, At);
   CheckChrome(
     Settings.Label, Settings.Placeholder ?? '', Settings.Icon, Settings.Hint, Settings.Error,
     Settings.Prefix, Settings.Suffix, At
@@ -177,7 +170,7 @@ public procedure CheckTextArea(
 begin
   const Path: string := Location + '/textArea';
   if Settings.Icon <> '' or Settings.Prefix <> '' or Settings.Suffix <> '' or Settings.Clearable
-    or Settings.ControlSize <> B.Size.Medium
+    or Settings.Password or Settings.ControlSize <> B.Size.Medium
   then
     R.RequireProfile(Profile, R.Profile.Graphical, Path);
   end if;
@@ -191,7 +184,11 @@ begin
     discard Identify(A.ClearId(Id), At + '/clear');
   end if;
 
-  CheckValue(Value, Settings.MaxUtf8Bytes, Settings.ControlSize, false, true, At);
+  if Settings.Password then
+    discard Identify(A.RevealId(Id), At + '/reveal');
+  end if;
+
+  CheckValue(Value, Settings.MaxUtf8Bytes, Settings.ControlSize, true, At);
   CheckChrome(
     Settings.Label, Settings.Placeholder, Settings.Icon, Settings.Hint, Settings.Error,
     Settings.Prefix, Settings.Suffix, At

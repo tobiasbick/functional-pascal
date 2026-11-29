@@ -17,8 +17,8 @@ Line and bar charts share series, labels, grid and legend settings, and
 annotations. `Charts.Color.Automatic` uses the native default.
 `Color.Theme` resolves a color token against the active theme. `Color.Rgba`
 supplies an explicit color. A null number format uses CUI's automatic formatting.
-If automatic bounds cannot represent very large constant values, supply a
-fixed range wide enough for the axis ticks to advance.
+Line and bar charts accept values and bounds from -1e38 through 1e38.
+[CUI-178](../../../future/cui-upstream-bugs.md#cui-178)
 
 ## Value format
 

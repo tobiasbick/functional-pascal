@@ -34,6 +34,7 @@ end unit;
 | `Height` | 96 logical units. Zero uses CUI's default. A negative value fills the available height. |
 | `Label / Placeholder / Icon / Hint / Error` | Empty. Error replaces Hint. |
 | `Prefix / Suffix` | Empty. Affixes stay outside the editable text. |
+| `Password` | False. GUI shows a bullet for each character, keeps the line breaks and adds a reveal button. |
 | `Clearable / ReadOnly / Enabled` | false / false / true. |
 | `ControlSize / MaxUtf8Bytes` | Medium / 4095. |
 | `Width / Autofocus` | Null / false. See the [GUI text field options](text-field.md#options-and-defaults). |
@@ -43,8 +44,10 @@ end unit;
 Enter inserts LF. Ctrl+Enter invokes the optional submission callback on
 Windows and Linux. Up and Down move between visual lines. The wheel scrolls
 the field until it reaches an edge, then scrolls the enclosing viewport.
-The area edits plain text. Use a single-line [text field](text-field.md) for
-masked input. [CUI-021](../../../future/cui-upstream-bugs.md#cui-021)
+With `Password`, lines break after as many bullets as fit, so the layout does
+not show where words end. Pointer, Up, Down, End and the input method follow
+the bullets. Use `RevealId(Id)` to identify the reveal button in GUI
+snapshots, which omit the value even when it is revealed.
 
 Use the [Markdown widget](../code/markdown.md) to show a formatted preview.
 
@@ -57,6 +60,7 @@ Use the [Markdown widget](../code/markdown.md) to show a formatted preview.
 
 ## Source files
 
+- [Masked text area test](../../../../tests/Fpas.Ui.Gui.Cui.Tests/Inputs/CuiTextAreaPasswordTests.cs)
 - [Shared About example](../../../../examples/ui/gui/gallery/Shared/AboutField.fpas)
 
 - `src/Fpas.Ui.Gui/Internal/Widgets/Inputs/`

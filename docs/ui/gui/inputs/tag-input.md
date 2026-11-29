@@ -47,7 +47,7 @@ Use `RemoveId(Id, Index)` to identify a remove button in GUI snapshots.
 
 The count limit applies to each tag in a pasted comma-separated batch.
 At the limit, the draft field stops accepting edits and the existing tags stay removable.
-The FPAS limit keeps the full list within CUI's visible tag slots. [CUI-020](../../../future/cui-upstream-bugs.md#cui-020)
+CUI shows at most 64 tags, so the limit keeps every tag visible and removable.
 
 ## See also
 

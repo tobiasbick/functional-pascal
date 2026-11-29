@@ -215,6 +215,8 @@
   <data name="Heading.RegexTesterHint" xml:space="preserve"><value>Treffer und Gruppen werden beim Tippen markiert.</value></data>
   <data name="Heading.ReorderableList" xml:space="preserve"><value>Umordnungsfähige Liste</value></data>
   <data name="Heading.ReorderableListHint" xml:space="preserve"><value>Ziehe eine Zeile. Die anderen machen dabei Platz.</value></data>
+  <data name="Heading.Board" xml:space="preserve"><value>Board</value></data>
+  <data name="Heading.BoardHint" xml:space="preserve"><value>Frei platzierte Ideen, durch Linien verbunden. Ziehe eine Idee, um sie zu verschieben, an ihren Kanten, um ihre Größe zu ändern; ziehe die leere Fläche zum Verschieben, mit Umschalt zum Auswählen mehrerer. Ziehe eine Linie von den Griffen einer Idee auf eine andere oder auf leere Fläche für eine neue Idee; ein Doppelklick auf leere Fläche erzeugt ebenfalls eine. Klicke einen Titel oder die Beschriftung einer Linie an, um sie zu bearbeiten (wähle eine Linie aus, um sie zu beschriften); Rechtsklick öffnet ein Menü, Alt und die Pfeiltasten folgen den Linien, Entf entfernt die Auswahl.</value></data>
   <data name="Heading.ResultCardAndSelectionBar" xml:space="preserve"><value>Ergebniskarte und Auswahlleiste</value></data>
   <data name="Heading.ResultCardAndSelectionBarHint" xml:space="preserve"><value>Ein Bild mit Status, Bildunterschrift und schwebender Werkzeugleiste. Wähle Dateien aus, um die Leiste einzublenden. Esc hebt die Auswahl auf.</value></data>
   <data name="Heading.RollingNumber" xml:space="preserve"><value>Rollende Zahl</value></data>

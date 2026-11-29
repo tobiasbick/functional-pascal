@@ -132,10 +132,13 @@ public sealed class CuiShortcutTests
         Assert.Throws<InvalidOperationException>(() => window.ReadShortcuts([]));
         Assert.True(window.NextFrame());
         Assert.Throws<ArgumentException>(() => window.ReadShortcuts([new(0)]));
-        Assert.Throws<ArgumentException>(() => window.ReadShortcuts([new(68)]));
+        Assert.Throws<ArgumentException>(() => window.ReadShortcuts([new(74)]));
         Assert.Throws<ArgumentException>(() => window.ReadShortcuts([new(15, 16)]));
         Assert.Throws<ArgumentException>(() => window.ReadShortcuts([new(33, 2), new(33, 2)]));
         Assert.Empty(window.ReadShortcuts([new(33, 2), new(33, 2, Enabled: false)]));
+        window.Present();
+        Assert.True(window.NextFrame());
+        Assert.Empty(window.ReadShortcuts([new(68, 2), new(73, 2)]));
         window.Present();
     }
 }

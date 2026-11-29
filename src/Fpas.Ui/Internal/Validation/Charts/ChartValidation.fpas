@@ -68,7 +68,8 @@ begin
     when E.Element.JsonView(
       const Id: string,
       const Json: string,
-      const Settings: JsonViews.Options
+      const Settings: JsonViews.Options,
+      _
     ):
       const At: string := Identify(Id, Location + '/jsonView');
       R.RequireProfile(Current, R.Profile.Graphical, At);

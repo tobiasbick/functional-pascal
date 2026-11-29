@@ -28,8 +28,7 @@ public sealed partial class CuiWindow
         if (options.Size is < 0 or > 2) throw new ArgumentOutOfRangeException(nameof(options.Size));
         CheckExtent(options.WidthKind, options.Width, nameof(options.Width));
         if (!float.IsFinite(height)) throw new ArgumentOutOfRangeException(nameof(height));
-        if (options.MaxUtf8Bytes <= 0 || options.MaxUtf8Bytes >= Array.MaxLength
-            || (password && options.MaxUtf8Bytes > 341))
+        if (options.MaxUtf8Bytes <= 0 || options.MaxUtf8Bytes >= Array.MaxLength)
             throw new ArgumentOutOfRangeException(nameof(options.MaxUtf8Bytes));
         bool invalidLines = value.Contains('\r') || (kind != EditorKind.TextArea && value.Contains('\n'));
         if (invalidLines || Utf8.Encoding.GetByteCount(value) > options.MaxUtf8Bytes)
@@ -86,8 +85,8 @@ public sealed partial class CuiWindow
                 icon, hint, error, prefix, suffix, options.Size, password, readOnly, enabled, focus,
                 options.WidthKind, options.Width, autofocus, nodes, out revealed),
             EditorKind.TextArea => NativeMethods.TextArea(context, id, value, capacity, label, placeholder,
-                icon, hint, error, prefix, suffix, options.Size, height, clearable, readOnly, enabled, focus,
-                options.WidthKind, options.Width, autofocus, nodes),
+                icon, hint, error, prefix, suffix, options.Size, password, height, clearable, readOnly, enabled, focus,
+                options.WidthKind, options.Width, autofocus, nodes, out revealed),
             _ => NativeMethods.TextField(context, id, value, capacity, label, placeholder,
                 icon, hint, error, prefix, suffix, options.Size, password, clearable, readOnly, enabled, focus,
                 options.WidthKind, options.Width, autofocus, nodes, out revealed)

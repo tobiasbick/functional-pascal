@@ -175,7 +175,8 @@ public function Prepare of TMsg(
         const Open: bool,
         const Commands: array of Palettes.Command of TMsg,
         const Change: function(bool): TMsg,
-        const Shortcut: bool
+        const Shortcut: bool,
+        _
       ):
         return (E.Element of TMsg).Palette(
           Id,

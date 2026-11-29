@@ -24,6 +24,8 @@ public type Column = record
   public Align: Alignment := Alignment.Start;
   // Whether the heading proposes a sort change.
   public Sortable: bool := false;
+  // Whether the first click on the heading sorts high to low, as for counts, sizes and dates.
+  public DescendingFirst: bool := false;
 end record;
 
 // Current model-owned sorting.

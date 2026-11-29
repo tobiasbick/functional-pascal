@@ -3,11 +3,14 @@
 unit GuiGallery.Pages.Canvas.State;
 
 uses Fpas.Ui.Styles as S;
+uses Fpas.Ui.Widgets.Canvas.Boards as Boards;
 uses Fpas.Ui.Widgets.Canvas.CanvasControls as C;
 uses Fpas.Ui.Widgets.Canvas.FormatBars as F;
 uses Fpas.Ui.Widgets.Canvas.SelectionBars as B;
 uses Fpas.Ui.Widgets.Desktop.Toolbars as T;
 uses Fpas.Ui.Widgets.Editors.NodeEditors as N;
+
+uses GuiGallery.Pages.Canvas.Ideas as Trip;
 
 // Position of a node in the canvas example.
 public type Position = record
@@ -55,6 +58,16 @@ public type Model = record
   public Seconds: float := 0.0F;
   // Image file for Paul's avatar, or empty to show initials.
   public Avatar: string := '';
+  // Ideas on the trip board.
+  public Ideas: array of Trip.Idea := Trip.StartIdeas();
+  // Lines on the trip board.
+  public Lines: array of Trip.Line := Trip.StartLines();
+  // Next free line identity.
+  public NextLine: int := 5;
+  // Trip board pan and zoom.
+  public BoardView: N.View := new N.View(10.0F, 10.0F, 1.0F);
+  // Packing list on the board: boots, jacket and camera.
+  public Packed: array of bool := [true, false, false];
 end record;
 
 // Proposals from the native widgets on Canvas and bars.
@@ -81,6 +94,22 @@ public type Msg = variant
   SetAvatar(Path: string);
   // Activation without an application side effect in the original example.
   Preview;
+  // Trip board proposal.
+  Board(Value: Boards.Event);
+  // Trip board rail zoom or fit.
+  BoardRail(Value: C.Event);
+  // Renames an idea.
+  Retitle(Id: int; Title: string);
+  // Ticks a packing list entry.
+  Pack(Index: int; Value: bool);
+  // Removes an idea from the context menu.
+  DeleteIdea(Id: int);
+  // Removes a line from the context menu.
+  DeleteLine(Id: int);
+  // Adds an idea at a canvas point from the context menu.
+  NewIdea(X: float; Y: float);
+  // Restores the trip board.
+  StartOver;
 end variant;
 
 end unit;

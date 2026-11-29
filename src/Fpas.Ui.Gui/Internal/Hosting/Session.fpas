@@ -84,6 +84,7 @@ requires Capacity > 0;
       ActiveToasts.Clear();
       PendingFrames.Clear();
       ScrollTargets.Clear();
+      RowReveals.Clear();
       Window.WakeWhenCompleted(Completion);
       discard Window.TryWake();
     end if;
@@ -188,7 +189,8 @@ requires Capacity > 0;
       CompletedAnimations := CompletedAnimations,
       PreviousFocus := PreviousFocus,
       PreserveCanvasFocus := PreserveCanvasFocus,
-      ScrollTargets := ScrollTargets
+      ScrollTargets := ScrollTargets,
+      RowReveals := RowReveals
     );
   end function;
 
@@ -223,6 +225,7 @@ requires Capacity > 0;
     );
     P.Draw of TMsg(State);
     ScrollTargets.Clear();
+    RowReveals.Clear();
     KeyBindings.Collect of TMsg(Window, Bindings, Accept, State.Messages);
     if Accept then
       Focus.Clear();
@@ -476,12 +479,16 @@ begin
   const ScrollTargets: Generic.Dictionary of (string, float) := new Generic.Dictionary of (string, float)(
     Sys.StringComparer.Ordinal
   );
+  const RowReveals: Generic.Dictionary of (string, string) := new Generic.Dictionary of (string, string)(
+    Sys.StringComparer.Ordinal
+  );
   const Services: Requests.State of TMsg := new Requests.State of TMsg(
     Window,
     Pending,
     PendingToasts,
     PendingFrames,
-    ScrollTargets
+    ScrollTargets,
+    RowReveals
   );
   const ActiveToasts: Generic.Dictionary of (int, Toasts.Request of TMsg) := new Generic.Dictionary of (int, Toasts.Request of TMsg)();
   const Modals: Generic.Dictionary of (string, string) := new Generic.Dictionary of (string, string)();

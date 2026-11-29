@@ -322,7 +322,7 @@ public sealed class CuiSmartInputTests
             .5f, new(1000), null, null, 0, 0, true, false, true));
         Assert.Throws<ArgumentOutOfRangeException>(() => window.MoneyField("id", 0m, "", "$", "", "", 29, 0, 0, true, false, true));
         Assert.Throws<ArgumentException>(() => window.MoneyField("id", .001m, "", "$", "", "", 2, 0, 0, true, false, true));
-        Assert.Throws<ArgumentOutOfRangeException>(() => window.ShortcutRecorder("id", new(68, 0), "", 0, 0, true, false, "clear"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => window.ShortcutRecorder("id", new(74, 0), "", 0, 0, true, false, "clear"));
         Assert.Throws<ArgumentOutOfRangeException>(() => window.ShortcutLabel(new(0, 2)));
         window.Button("Frame remains usable"); window.Present();
     }

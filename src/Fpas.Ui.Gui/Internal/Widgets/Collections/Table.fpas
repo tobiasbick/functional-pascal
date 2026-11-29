@@ -12,6 +12,7 @@ uses Fpas.Ui.Layout as L;
 uses Fpas.Ui.Widgets.Collections.Tables as T;
 
 uses System as Sys;
+uses System.Collections.Generic as Generic;
 
 // Presents the native Table element.
 // ## Type parameters
@@ -53,7 +54,7 @@ begin
         Column.Grow
       else
         Width.Value
-      end if, cast Column.Align as int, Column.Sortable
+      end if, cast Column.Align as int, Column.Sortable, Column.DescendingFirst
     );
     const Header: string := T.HeaderId(Id, Index);
     if C.WantsFocus of TMsg(
@@ -77,9 +78,15 @@ begin
     Order.Column
   end if;
   const OldDescending: bool := Order <> null and Order.Descending;
+  var RevealRow: string? := null;
+  const Reveals: Generic.Dictionary of (string, string)? := Frame.RowReveals;
+  var Requested: string := '';
+  if Reveals <> null and not Frame.PaintingClosed and Reveals.Remove(Id, out Requested) then
+    RevealRow := C.Token('table-row', Requested);
+  end if;
   const Proposed: CuiCollections.CuiTableSort := Frame.Window.BeginTable(
     C.Token('table', Id), Native, Height.Kind, Height.Value, Settings.Striped, Settings.Compact,
-    OnSelect <> null, Enabled, OldColumn, OldDescending, Focus, Track
+    OnSelect <> null, Enabled, OldColumn, OldDescending, Focus, Track, RevealRow
   );
   if Enabled and (Proposed.Column <> OldColumn or Proposed.Descending <> OldDescending) then
     case OnSort of

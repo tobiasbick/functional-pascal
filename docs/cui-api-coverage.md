@@ -9,7 +9,7 @@ C function or adding another spelling for an existing operation.
 
 | Native capability | FPAS entry point |
 | --- | --- |
-| Window, placement, minimum/fixed dimensions, native title and size | [`Gui.Options`, `Gui.Start`/`Run` and `Windows` commands](ui/gui/app-chrome/window.md) |
+| Window, placement, minimum/fixed dimensions, native title and size, `cui_app_desc.custom_title_bar` | [`Gui.Options`, `Gui.Start`/`Run` and `Windows` commands](ui/gui/app-chrome/window.md) |
 | `cui_dpi_scale`, `cui_window_focused`, `cui_file_drag_active`, `cui_dropped_file_count` | [`Session.InspectWindow()`](ui/gui/app-chrome/window.md#window-observation) reports native DPI, focus, file drag and unclaimed drop state. |
 | Native close decision, `cui_request_redraw`, `cui_request_wakeup` | `OnCloseRequested`, `Closing.Cancel`, `Mvu.Exit`, [`Frames.Redraw`](ui/gui/host.md#invalidation-and-inspection) |
 | System appearance, palette, typography, geometry, elevation and motion | `StartThemed`/`RunThemed`, `Themes.Theme`, `ThemeMetrics.Options` |
@@ -19,6 +19,7 @@ C function or adding another spelling for an existing operation.
 | Drawing primitives, independent corner radii, texture coordinates, text measurement, clipping and frame clock | [`Canvases.Canvas`](ui/gui/text-and-display/canvas.md) with callback-scoped [`Painting.Surface`](ui/gui/canvas-and-bars/painting.md) |
 | `cui_animate`, `cui_animate_spring` | [`Painting.Surface.Animate` and `AnimateSpring`](ui/gui/canvas-and-bars/painting.md#spring-animation) sample a canvas-local value and request redraws. |
 | Focusable canvas, ordered key/text/window-focus dispatch, hover cursor and visible focus | `Canvases.Options.Focusable`, `HoverCursor`, `OnInput`, `Mvu.Focus` and `Painting.Surface.FocusVisible()` |
+| `cui_focus_id` | `Mvu.Focus` requests keyboard focus for a control by its stable ID; the bridge asks CUI for native focus. |
 | Pane-scoped Tab and Shift+Tab | [`Layout.Flow.Scope`](ui/gui/layout/focus-scopes.md) on graphical rows, columns and layers |
 | `cui_disabled_scope` | [`Elements.DisabledScope`](ui/gui/layout/container-options.md#disabled-subtrees) inherits native input restrictions across an element tree. |
 | `cui_box`, `cui_box_begin` and `cui_box_end` | [Containers](ui/gui/layout/container-options.md), [layered stacks](ui/gui/layout/stack.md) and [responsive grids](ui/gui/feedback/grid.md) share `Layout.Flow` and `Elements.Size`. |
@@ -29,7 +30,7 @@ C function or adding another spelling for an existing operation.
 | `cui_split` | [`SplitViews.SplitView`](ui/gui/app-chrome/split-view.md) exposes the orientation, minimum pane sizes and divider proposals. |
 | `cui_last_rect` and `cui_get_rect` | [`CuiWindow.LastRectangle`](ui/gui/cui.md#layout-and-control-inspection) reads the previous native layout. Find a control by its stable ID in [`Snapshot().Controls`](ui/gui/layout/layout-inspection.md#read-the-bounds) to read its finalized bounds. |
 | `cui_scroll`, `cui_scroll_to`, `cui_scroll_reveal` | [`Elements.ScrollView`](ui/gui/layout/scroll-view.md) uses native viewport extents, padding, gap, edge fades and wheel routing. `Layout.ScrollPosition` controls the model-owned position. [`Scrolls.To`](ui/gui/layout/scroll-view.md#request-a-scroll-offset) moves a host-owned viewport. |
-| `cui_table`, `cui_table_row`, `cui_table_cell`, `cui_table_cell_text` | [`Tables.Table`](ui/gui/data-display/table.md) renders sortable headings, selectable rows and literal or composed cells. |
+| `cui_table`, `cui_table_row`, `cui_table_cell`, `cui_table_cell_text`, `cui_table_reveal_row` | [`Tables.Table`](ui/gui/data-display/table.md) renders sortable headings, selectable rows and literal or composed cells. [`Scrolls.RevealRow`](ui/gui/data-display/table.md#interaction) brings a row into view. |
 | `cui_tree_begin`, `cui_tree_clicked`, `cui_tree_end` | [`Trees.Branch` and `Trees.Leaf`](ui/gui/data-display/tree.md) represent the hierarchy, expansion and activation. |
 | `cui_reorder_begin`, `cui_reorder_item`, `cui_reorder_end` | [`ReorderableLists.ReorderableList`](ui/gui/data-display/reorderable-list.md) renders each row's children and proposes a permutation on drop. |
 | `cui_accordion_begin`, `cui_accordion_end` | [`Accordions.Accordion`](ui/gui/data-display/accordion.md) renders each entry with model-owned expansion and a body. |
@@ -70,7 +71,7 @@ retains its semantic palette and cell-based widget subset.
 | `cui_diff_compute`, `cui_diff_words`, query operator names, cron evaluation/description and native regex search | Widgets use CUI's algorithms internally and return typed model data, including the schedule's next run. |
 | Raw image/texture handles, render data, software/OpenGL renderer creation, upload, threads, damage, readback and native window handles | Renderer/backend plumbing. Widgets and custom painting own cached image sources. The host exposes screenshots and renderer selection. |
 | `cui_app_run`, software/backend status and raw screenshots/PNG writing | The existing GUI owner loop, renderer status and `CapturePng` provide these operations. |
-| `cui_app_desc.custom_title_bar`, `cui_platform_iface.window_frame`/`.window_button`, `cui_title_bar_hit_test` | Deferred. Without the `cui_title_bar` component such a window has no caption, so the GUI host keeps the system frame. See the [CUI title bar](future/cui-titlebar.md). |
+| `cui_platform_iface.window_frame`/`.window_button`, `cui_title_bar_hit_test` | Backend plumbing for [`TitleBars.TitleBar`](ui/gui/app-chrome/title-bar.md); CUI's Windows backend installs them. |
 
 ## Numeric precision
 

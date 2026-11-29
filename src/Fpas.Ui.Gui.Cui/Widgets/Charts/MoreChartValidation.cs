@@ -61,7 +61,7 @@ public sealed partial class CuiWindow
         if (count > 0)
         {
             float px = (xh - xl) * .015f, py = (yh - yl) * .03f;
-            CheckNativeAxis(xl - px, xh + px, 5); CheckNativeAxis(yl - py, yh + py, 4);
+            CheckNativeAxis(xl - px, xh + px); CheckNativeAxis(yl - py, yh + py);
         }
     }
 
@@ -107,9 +107,6 @@ public sealed partial class CuiWindow
                 candle.High < Math.Max(candle.Open, candle.Close) || !float.IsFinite(candle.High - candle.Low))
                 throw new ArgumentOutOfRangeException(nameof(candles));
             CheckVizDistance(candle.Volume); volume += candle.Volume;
-            // CUI-019 (docs/future/cui-upstream-bugs.md#cui-019): reject collapsed price expansions.
-            if (candle.High - candle.Low < 1e-6f && (candle.High + .5f <= candle.High || candle.Low - .5f >= candle.Low))
-                throw new ArgumentOutOfRangeException(nameof(candles));
         }
         if (!float.IsFinite(volume)) throw new ArgumentOutOfRangeException(nameof(candles));
         var overlays = options.Overlays ?? [];

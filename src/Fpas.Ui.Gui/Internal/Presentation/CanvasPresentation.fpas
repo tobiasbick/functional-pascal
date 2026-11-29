@@ -4,6 +4,7 @@ unit Fpas.Ui.Gui.Internal.Presentation.CanvasPresentation;
 
 uses Fpas.Ui.Elements as E;
 uses Fpas.Ui.Gui.Internal.Core.Context as C;
+uses Fpas.Ui.Gui.Internal.Widgets.Canvas.Board as BoardWidget;
 uses Fpas.Ui.Gui.Internal.Widgets.Canvas.CanvasControls as CanvasControlsWidget;
 uses Fpas.Ui.Gui.Internal.Widgets.Canvas.FormatBar as FormatBarWidget;
 uses Fpas.Ui.Gui.Internal.Widgets.Canvas.LiveCursors as LiveCursorsWidget;
@@ -14,6 +15,7 @@ uses Fpas.Ui.Gui.Internal.Widgets.Canvas.SelectionRing as SelectionRingWidget;
 uses Fpas.Ui.Gui.Internal.Widgets.Desktop.Toolbar as ToolbarWidget;
 uses Fpas.Ui.Gui.Internal.Widgets.Editors.NodeEditor as NodeEditorWidget;
 uses Fpas.Ui.Layout as L;
+uses Fpas.Ui.Widgets.Canvas.Boards as Boards;
 uses Fpas.Ui.Widgets.Canvas.CanvasControls as CanvasControls;
 uses Fpas.Ui.Widgets.Canvas.FormatBars as FormatBars;
 uses Fpas.Ui.Widgets.Canvas.LiveCursors as LiveCursors;
@@ -24,6 +26,9 @@ uses Fpas.Ui.Widgets.Canvas.SelectionRings as SelectionRings;
 uses Fpas.Ui.Widgets.Desktop.Toolbars as Toolbars;
 uses Fpas.Ui.Widgets.Editors.NodeEditors as NodeEditors;
 uses Fpas.Ui.Widgets.Media.MediaImages as Media;
+uses Fpas.Ui.Widgets.Overlays.Menus as Menus;
+
+uses System as Sys;
 
 // Presents canvas elements using their native adapters.
 // ## Type parameters
@@ -125,6 +130,16 @@ begin
       const Settings: NodeEditors.Options
     ):
       NodeEditorWidget.Draw of TMsg(Frame, Id, Viewport, Nodes, Links, Changed, Settings, Visit);
+    when E.Element.Board(
+      const Id: string,
+      const Viewport: NodeEditors.View,
+      const Items: array of Boards.Item of TMsg,
+      const Links: array of Boards.Link,
+      const Changed: function(Boards.Event): TMsg,
+      const Settings: Boards.Options,
+      const Menu: Sys.Func of (Boards.Target, array of Menus.Entry of TMsg)?
+    ):
+      BoardWidget.Draw of TMsg(Frame, Id, Viewport, Items, Links, Changed, Settings, Menu, Visit);
     else
   end case;
 end procedure;

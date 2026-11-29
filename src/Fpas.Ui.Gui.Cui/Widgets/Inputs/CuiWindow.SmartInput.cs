@@ -14,7 +14,7 @@ public sealed partial class CuiWindow
 
     private static void CheckKeyCombination(CuiKeyCombination value)
     {
-        if (value.Key is < 0 or >= 68 || value.Modifiers is < 0 or > 15 ||
+        if (value.Key is < 0 or >= 74 || value.Modifiers is < 0 or > 15 ||
             (value.Key == 0 && value.Modifiers != 0))
             throw new ArgumentOutOfRangeException(nameof(value));
     }

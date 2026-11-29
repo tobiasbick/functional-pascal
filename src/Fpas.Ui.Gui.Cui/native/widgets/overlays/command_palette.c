@@ -3,7 +3,7 @@
 
 int fpas_cui_command_palette(cui_ctx *ui, const char *id, int *open, int enabled,
     const char *const *titles, const char *const *icons, const char *const *groups,
-    const char *const *shortcuts, int count, cui_id *owner, int *node, int *query, int *rows) {
+    const char *const *shortcuts, int count, cui_id *owner, int *node, int *query, int *rows, const char **text) {
     *node = *query = -1;
     const int previous_node = ui->last_node;
     const cui_id previous_id = ui->last_id;
@@ -40,6 +40,7 @@ int fpas_cui_command_palette(cui_ctx *ui, const char *id, int *open, int enabled
     cui_push_disabled(ui, !interactive);
     const int selected = cui_command_palette(ui, &visible, commands, count);
     cui_pop_disabled(ui);
+    *text = cui_command_palette_query(ui);   /* in the palette's id scope: this frame's search text */
     if (disabled_open) {
         for (size_t index = 0; index < sizeof presses; ++index)
             ui->kpressed[keys[index]] = presses[index];
@@ -59,7 +60,9 @@ int fpas_cui_command_palette(cui_ctx *ui, const char *id, int *open, int enabled
     return interactive ? selected : -1;
 }
 
-int fpas_cui_palette_shortcut(cui_ctx *ui, uint32_t previous_editor) {
+int fpas_cui_palette_shortcut(cui_ctx *ui, uint32_t previous_editor, int open) {
+    /* cui_wants_keyboard counts last frame's editor, which is the open palette's search field. */
+    if (open) return fpas_cui_take_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_K);
     if (previous_editor && ui->focus == previous_editor) return 0;
     return !cui_wants_keyboard(ui) && fpas_cui_take_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_K);
 }

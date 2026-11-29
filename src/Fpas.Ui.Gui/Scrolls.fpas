@@ -41,4 +41,43 @@ begin
   return (Mvu.Command of TMsg).Host(Mvu.HostRequest.Extension(new Request of TMsg(Id, Offset)));
 end function;
 
+// Requests that the next view brings a table row into view.
+// ## Type parameters
+// - `TMsg`: Application message type.
+public type RowRequest of TMsg = record implements Mvu.HostExtension of TMsg
+  // Stable table ID.
+  public TableId: string;
+  // Stable row ID within that table.
+  public RowId: string;
+
+  // Retains the request when a child command maps into its parent.
+  // ## Type parameters
+  // - `TNext`: Parent message type.
+  // ## Parameters
+  // - `Messages`: Parent message mapper.
+  // ## Returns
+  // The same request in the parent message space.
+  public function Map of TNext(Messages: function(TMsg): TNext): Mvu.HostExtension of TNext;
+  begin
+    return new RowRequest of TNext(self.TableId, self.RowId);
+  end function;
+end record;
+
+// Scrolls a table with a fixed height the least that shows a row from the previous view.
+// ## Type parameters
+// - `TMsg`: Application message type.
+// ## Parameters
+// - `TableId`: Stable table ID.
+// - `RowId`: Stable row ID in that table.
+// ## Returns
+// A command for the next view, typically returned with the update that changes the selection.
+// A row that is already visible keeps its place; a table without a fixed height ignores it.
+public function RevealRow of TMsg(TableId: string; RowId: string): Mvu.Command of TMsg;
+requires TableId <> '' and RowId <> '';
+begin
+  return (Mvu.Command of TMsg).Host(
+    Mvu.HostRequest.Extension(new RowRequest of TMsg(TableId, RowId))
+  );
+end function;
+
 end unit;

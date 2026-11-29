@@ -551,8 +551,7 @@ The [Navigation contract](../../../tests/Fixtures/gui-host/NavigationContract.fp
 checks native card insets, focus, page boundaries, reflow and toasts.
 The [tab binding tests](../../../tests/Fpas.Ui.Gui.Cui.Tests/Navigation/CuiTabsTests.cs)
 check the native size and activation of icon-only tabs.
-FPAS keeps keyboard focus when Next becomes Finish.
-See [CUI-022](../cui-upstream-bugs.md#cui-022) for the CUI gallery difference.
+Both galleries keep keyboard focus when Next becomes Finish.
 
 ## Overlays evidence
 

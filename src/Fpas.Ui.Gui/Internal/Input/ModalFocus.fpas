@@ -8,6 +8,7 @@ uses Fpas.Ui.Gui.Internal.Core.Context as C;
 uses Fpas.Ui.Gui.Internal.Input.Focus as F;
 uses Fpas.Ui.Validation as V;
 uses Fpas.Ui.Widgets.Actions.SwipeActions as Swipe;
+uses Fpas.Ui.Widgets.Canvas.Boards as Boards;
 uses Fpas.Ui.Widgets.Collections.Tables as Tables;
 uses Fpas.Ui.Widgets.Containers.CardStacks as CardStacks;
 uses Fpas.Ui.Widgets.Containers.ExpandableCards as Cards;
@@ -63,6 +64,27 @@ public function TopModal of TMsg(
 ): string?;
 begin
   case Node of
+    when E.Element.Board(
+      _,
+      _,
+      const BoardItems: array of Boards.Item of TMsg,
+      _,
+      _,
+      const Settings: Boards.Options,
+      _
+    ):
+      if Settings.Enabled then
+        var Found: string? := null;
+        for BoardItem: Boards.Item of TMsg in BoardItems do
+          for Part: E.Element of TMsg in BoardItem.Content do
+            Found := TopModal of TMsg(Part, Prepared, Previous) ?? Found;
+          end for;
+        end for;
+
+        if Found <> null then
+          return Found;
+        end if;
+      end if;
     when E.Element.NodeEditor(
       _,
       _,
@@ -127,6 +149,7 @@ begin
       const Id: string,
       const Base: E.Element of TMsg,
       const Open: bool,
+      _,
       _,
       _,
       _
@@ -216,6 +239,10 @@ begin
       _,
       const Children: array of E.Element of TMsg,
       _,
+      _
+    ), E.Element.TitleBar(
+      _,
+      const Children: array of E.Element of TMsg,
       _
     ), E.Element.Stack(
       const Children: array of E.Element of TMsg,

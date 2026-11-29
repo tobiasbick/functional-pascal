@@ -12,7 +12,7 @@ public sealed partial class CuiWindow
     public bool CommandPaletteShortcut(bool open = false)
     {
         CheckFrame();
-        return NativeMethods.PaletteShortcut(context, open ? 0 : shortcutEditor) != 0;
+        return NativeMethods.PaletteShortcut(context, open ? 0 : shortcutEditor, open ? 1 : 0) != 0;
     }
 
     /// <summary>Draws CUI's searchable modal and returns the chosen command and visibility.</summary>
@@ -50,11 +50,13 @@ public sealed partial class CuiWindow
         int visible = open ? 1 : 0;
         uint owner;
         int selected, node, query;
+        nint text;
         fixed (int* parts = rows)
             selected = NativeMethods.CommandPalette(context, Stable(id), ref visible, enabled ? 1 : 0,
-                titles, icons, groups, shortcuts, count, out owner, out node, out query, parts);
+                titles, icons, groups, shortcuts, count, out owner, out node, out query, parts, out text);
         TrackModal(id, owner);
-        if (!open) return new(visible != 0, selected, []);
+        string typed = System.Runtime.InteropServices.Marshal.PtrToStringUTF8(text) ?? "";
+        if (!open) return new(visible != 0, selected, [], typed);
 
         TrackControl(id, node);
         TrackControl(queryId, query);
@@ -65,6 +67,6 @@ public sealed partial class CuiWindow
             TrackControl(rowId(i), rows[i]);
             shown.Add(i);
         }
-        return new(visible != 0, selected, shown.ToArray());
+        return new(visible != 0, selected, shown.ToArray(), typed);
     }
 }

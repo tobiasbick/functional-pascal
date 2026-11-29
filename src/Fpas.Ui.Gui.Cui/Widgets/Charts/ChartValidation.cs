@@ -93,22 +93,17 @@ public sealed partial class CuiWindow
         }
         if (options.Minimum != options.Maximum) { lo = options.Minimum; hi = options.Maximum; }
         else if (bars || lo >= 0 && lo <= hi * .45f) lo = Math.Min(lo, 0);
-        CheckNativeAxis(lo, hi, 4);
+        CheckNativeAxis(lo, hi);
     }
 
-    private static void CheckNativeAxis(float lo, float hi, int intervals)
+    /// <summary>The largest magnitude the native axes handle: from about 3e38 the tick loop never ends.</summary>
+    private const float NativeAxisLimit = 1e38f;
+
+    private static void CheckNativeAxis(float lo, float hi)
     {
-        // CUI-019 (docs/future/cui-upstream-bugs.md#cui-019): reject non-advancing float ticks.
-        if (hi <= lo) hi = lo + 1;
-        float rough = (hi - lo) / intervals;
-        float magnitude = MathF.Pow(10, MathF.Floor(MathF.Log10(rough)));
-        float norm = rough / magnitude;
-        float step = magnitude * (norm < 1.5f ? 1 : norm < 2.25f ? 2 : norm < 3.5f ? 2.5f : norm < 7.5f ? 5 : 10);
-        float lower = MathF.Floor(lo / step) * step, upper = MathF.Ceiling(hi / step) * step;
-        if (!float.IsFinite(lower) || !float.IsFinite(upper) || !float.IsFinite(step) || step <= 0 ||
-            !float.IsFinite(upper - lower) || !float.IsFinite(upper + step) ||
-            lower + step <= lower || upper + step <= upper || (upper - lower) / step > 32)
-            throw new ArgumentOutOfRangeException(nameof(lo), "The native chart cannot represent this value range. Supply wider explicit bounds.");
+        // CUI-178 (docs/future/cui-upstream-bugs.md#cui-178): axes near the float limit never end or lose their geometry.
+        if (!float.IsFinite(lo) || !float.IsFinite(hi) || Math.Max(Math.Abs(lo), Math.Abs(hi)) > NativeAxisLimit)
+            throw new ArgumentOutOfRangeException(nameof(lo), "The native chart supports values and bounds from -1e38 through 1e38.");
     }
 
     private static void CheckChartValues(float[] values)

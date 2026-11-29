@@ -27,12 +27,14 @@ CUI_API void fpas_cui_disabled_scope(cui_ctx *ui, int entering) {
  * @param no_vsync Nonzero to present without waiting for OpenGL vertical sync.
  * @param hidden Nonzero to create the window without showing it.
  * @param reading_direction Native reading direction inherited by the window's widgets.
+ * @param custom_title_bar Nonzero to remove the Windows caption; the app then draws cui_title_bar.
  * @return The owned app, or NULL on creation failure. */
 CUI_API cui_app *fpas_cui_window_create(const char *title, int width, int height,
                                       int renderer, int continuous, int placed,
                                       int x, int y, int has_position, int maximized,
                                       int minimum_width, int minimum_height, int fixed_size,
-                                      const char *app_id, int no_vsync, int hidden, int reading_direction) {
+                                      const char *app_id, int no_vsync, int hidden, int reading_direction,
+                                      int custom_title_bar) {
     const cui_window_placement placement = {
         .x = x, .y = y, .width = width, .height = height,
         .state = maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL, .has_position = has_position != 0
@@ -42,7 +44,7 @@ CUI_API cui_app *fpas_cui_window_create(const char *title, int width, int height
         .renderer = (cui_renderer_kind)renderer, .continuous = continuous != 0,
         .no_vsync = no_vsync != 0, .hidden = hidden != 0,
         .min_width = minimum_width, .min_height = minimum_height,
-        .fixed_size = fixed_size != 0, .app_id = app_id,
+        .fixed_size = fixed_size != 0, .app_id = app_id, .custom_title_bar = custom_title_bar != 0,
         .placement = placed ? &placement : NULL
     };
     cui_app *app = cui_app_create(&options);

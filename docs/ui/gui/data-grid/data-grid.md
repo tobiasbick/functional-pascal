@@ -59,6 +59,9 @@ last visible column.
 The grid retains resized widths by column position. Appended columns receive
 their initial widths.
 
+Set `DescendingFirst` on a sortable column whose first click should sort high
+to low, as for counts, sizes and dates.
+
 Use a `Priority` from 1 through 255 for a column that can hide. If the
 viewport narrows, CUI hides the largest positive priorities first. A priority
 of zero keeps the column visible, and CUI keeps at least one column. Supply

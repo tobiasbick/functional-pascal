@@ -24,6 +24,8 @@ public type Options = record
   public Prefix: string := '';
   // Muted text after the editable value.
   public Suffix: string := '';
+  // Mask each character with a bullet, keep the line breaks and show the native reveal button.
+  public Password: bool := false;
   // Editor height in logical units. Zero uses 96 and a negative value fills the available height.
   public Height: float := 96.0F;
   // Show the native clear button while the editable value is nonempty.
@@ -75,6 +77,17 @@ end function;
 public function ClearId(Id: string): string;
 begin
   return Id + '/clear';
+end function;
+
+// Derives the identity of the native show or hide password button.
+//
+// ## Parameters
+// - `Id`: Editor identity.
+// ## Returns
+// The snapshot ID of the reveal button.
+public function RevealId(Id: string): string;
+begin
+  return Id + '/reveal';
 end function;
 
 end unit;

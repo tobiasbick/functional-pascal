@@ -45,7 +45,7 @@ end unit;
 | `Hint / Error` | Empty. An error replaces the hint. |
 | `Prefix / Suffix` | Empty. Affixes stay outside the editable value. |
 | `Password / Clearable / ReadOnly / Enabled` | false / false / false / true. |
-| `ControlSize / MaxUtf8Bytes` | Medium / 255. The password mode supports a limit of up to 341 bytes. |
+| `ControlSize / MaxUtf8Bytes` | Medium / 255. |
 | `Width` | Null uses the native width. GUI accepts fill, fixed and percentage widths. |
 | `Autofocus` | False. An enabled GUI field can take focus on its first native frame. |
 

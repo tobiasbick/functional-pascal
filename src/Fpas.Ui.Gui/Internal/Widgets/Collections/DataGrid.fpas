@@ -30,7 +30,7 @@ begin
     const Column: D.Column := Values[Index];
     Native[Index] := new CuiCollections.CuiGridColumn(
       Column.Title, Column.Width, cast Column.Align as int,
-      Column.Sortable, Column.Fixed, Column.Priority
+      Column.Sortable, Column.Fixed, Column.Priority, Column.DescendingFirst
     );
   end for;
 

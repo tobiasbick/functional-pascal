@@ -23,9 +23,10 @@ static cui_grid_column *fpas_grid_columns(cui_ctx *ui, const char *const *titles
     cui_grid_column *columns = cui__frame_alloc(ui, (size_t)count * sizeof *columns);
     for (int k = 0; k < count; ++k) {
         columns[k] = (cui_grid_column){
-            cui__frame_strdup(ui, titles[k], -1), widths[k],
-            (cui_text_align)(flags[k] & 7),
-            (flags[k] & 8) != 0, (flags[k] & 16) != 0, flags[k] >> 5
+            .title = cui__frame_strdup(ui, titles[k], -1), .width = widths[k],
+            .align = (cui_text_align)(flags[k] & 7), .sortable = (flags[k] & 8) != 0,
+            .fixed = (flags[k] & 16) != 0, .priority = (flags[k] >> 5) & 255,
+            .descending_first = (flags[k] & 8192) != 0
         };
     }
     return columns;

@@ -172,6 +172,7 @@ public sealed class CuiMoreChartTests
         window.ActivityRings("empty-rings", [], new(Size: 60));
         window.ScatterChart("empty-scatter", [], new(Height: 40));
         window.Candlestick("empty-price", [], new(Height: 40));
+        window.Candlestick("flat-price", [new(1e10f, 1e10f, 1e10f, 1e10f)], new(Height: 40));
         window.EndColumn(); window.Present();
     }
 

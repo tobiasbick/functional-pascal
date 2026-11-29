@@ -17,7 +17,7 @@ public sealed partial class CuiWindow : IDisposable
         Accordion, ExpandableCard, SwipeItem, Tree, VirtualList, VirtualRow, Reorder, ReorderItem,
         Table, TableRow, DataGrid, TreeTable, Spotlight, Kanban, KanbanColumn, KanbanCard, SkeletonGroup,
         Carousel, CarouselSlide, CardStack, CardStackItem, Reasoning, Toolbar, NodeEditor, Veil, FocusScope,
-        TreeTableMenu, SplitFirst, SplitSecond
+        TreeTableMenu, SplitFirst, SplitSecond, TitleBar, Board, BoardItem, BoardMenu
     }
     private readonly record struct LayoutScope(Layout Kind, int Node = -1, object? Data = null);
 
@@ -48,10 +48,11 @@ public sealed partial class CuiWindow : IDisposable
     /// <param name="noVsync">Whether OpenGL presents without waiting for vertical sync.</param>
     /// <param name="hidden">Whether to create the window without showing it.</param>
     /// <param name="readingDirection">Inherit, left-to-right, right-to-left, or automatic, in native order.</param>
+    /// <param name="customTitleBar">On Windows, remove the system caption so the app draws <see cref="BeginTitleBar"/>; other platforms keep theirs.</param>
     public CuiWindow(string title, int width = 640, int height = 480,
         CuiRenderer renderer = CuiRenderer.Auto, bool continuous = false, CuiWindowPlacement? placement = null,
         int minimumWidth = 0, int minimumHeight = 0, bool fixedSize = false, string appId = "",
-        bool noVsync = false, bool hidden = false, int readingDirection = 0)
+        bool noVsync = false, bool hidden = false, int readingDirection = 0, bool customTitleBar = false)
     {
         Utf8.Validate(title, nameof(title));
         Utf8.Validate(appId, nameof(appId));
@@ -78,7 +79,7 @@ public sealed partial class CuiWindow : IDisposable
             placement.HasValue ? 1 : 0, at.X, at.Y, at.HasPosition ? 1 : 0,
             at.State == CuiWindowState.Maximized ? 1 : 0,
             minimumWidth, minimumHeight, fixedSize ? 1 : 0, Optional(appId), noVsync ? 1 : 0, hidden ? 1 : 0,
-            readingDirection);
+            readingDirection, customTitleBar ? 1 : 0);
         if (app == 0) throw new InvalidOperationException("CUI could not create a window. Check the native display connection.");
         wakeTarget = NativeMethods.OpenWakeTarget(app);
         if (wakeTarget == 0)

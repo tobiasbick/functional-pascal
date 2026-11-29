@@ -29,15 +29,15 @@ int fpas_cui_node_editor_begin(cui_ctx *ui, const char *id, cui_node_view view,
 void fpas_cui_node_editor_end(cui_ctx *ui, cui_node_view *result) {
     const cui__ne_build *editor = cui__ne_cur(ui);
     if (editor) {
-        *result = *editor->view;
+        *result = *editor->v.view;
         /* CUI-170: a later node can change the selection after an earlier card is built. */
         const cui__ne_state *state = editor->st;
         const cui__ne_set *current = &state->set[state->cur];
-        const int count = CUI_MIN(current->node_n, editor->card_n);
+        const int count = CUI_MIN(current->node_n, editor->cards.n);
         for (int i = 0; i < count; ++i) {
-            cui__ne_card *card = ui->nodes[editor->cards[i]].paint_data;
-            const bool selected = cui__ne_has(&state->sel, current->nodes[i].id);
-            card->selected = editor->raise[i] = selected;
+            cui__ne_card *card = ui->nodes[editor->cards.idx[i]].paint_data;
+            const bool selected = cui__nc_has(&state->sel, current->nodes[i].id);
+            card->selected = editor->cards.raise[i] = selected;
             card->lift = selected && state->lift.x > .01f ? state->lift.x : 0;
         }
     }
@@ -58,7 +58,7 @@ int fpas_cui_node_pin(cui_ctx *ui, int id, const char *label, int output, int ty
 
 int fpas_cui_node_selected(cui_ctx *ui, int id) {
     const cui__ne_build *editor = cui__ne_cur(ui);
-    return editor && cui__ne_has(&editor->st->sel, id);
+    return editor && cui__nc_has(&editor->st->sel, id);
 }
 
 int fpas_cui_node_event(cui_ctx *ui, int kind, int *first, int *second) {

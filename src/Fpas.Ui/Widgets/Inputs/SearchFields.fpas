@@ -37,7 +37,7 @@ public type Options = record
   public Width: L.Extent? := null;
   // Request native focus on the first presentation of an enabled GUI field.
   public Autofocus: bool := false;
-  // Mask the value and show the native reveal button. Limits capacity to 341 bytes.
+  // Mask the value and show the native reveal button.
   public Password: bool := false;
 end record;
 

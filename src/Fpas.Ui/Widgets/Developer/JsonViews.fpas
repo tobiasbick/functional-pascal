@@ -4,12 +4,25 @@ unit Fpas.Ui.Widgets.Developer.JsonViews;
 
 uses Fpas.Ui.Elements as E;
 
+uses System as Sys;
+
 // Native JSON viewer options.
 public type Options = record
   // Initially expanded depth, or zero for CUI's default of two levels.
   public ExpandDepth: int := 0;
   // Maximum viewport height in logical units, or zero for no widget limit.
   public MaxHeight: float := 0.0F;
+  // Most values a document may hold before it shows as too large, or zero for CUI's 4096.
+  // A larger limit accepts larger documents at the cost of parsing them every frame.
+  public MaxNodes: int := 0;
+end record;
+
+// The value a click selected in the viewer.
+public type Selection = record
+  // Path such as `items[2].name`, with `["two words"]` for other keys; empty for the whole document.
+  public Path: string;
+  // A string without quotes and with escapes decoded, a literal as written, or the JSON of a container.
+  public Value: string;
 end record;
 
 // Draws the native CUI JSON viewer.
@@ -19,16 +32,18 @@ end record;
 // - `Id`: Stable widget identity.
 // - `Json`: Literal JSON, including invalid text to display a parse error.
 // - `Settings`: Optional native settings.
+// - `OnSelect`: Optional mapping of the value a click selects, for actions such as Copy value or Copy path.
 // ## Returns
 // The graphical element.
 public function JsonView of TMsg(
   Id: string;
   Json: string;
-  Settings: Options? := null
+  Settings: Options? := null;
+  OnSelect: Sys.Func of (Selection, TMsg)? := null
 ): E.Element of TMsg;
 requires Id <> '';
 begin
-  return (E.Element of TMsg).JsonView(Id, Json, Settings ?? new Options());
+  return (E.Element of TMsg).JsonView(Id, Json, Settings ?? new Options(), OnSelect);
 end function;
 
 end unit;

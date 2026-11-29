@@ -19,12 +19,14 @@ public sealed partial class CuiWindow
     /// <param name="descending">Whether the current order is descending.</param>
     /// <param name="focusHeader">Zero-based heading to focus, or minus one.</param>
     /// <param name="trackHeader">Optional mapping from heading index to inspection identity.</param>
+    /// <param name="revealRow">Identity of a row from the previous frame to scroll into view with the least movement, or null.</param>
     /// <returns>The order proposed by CUI.</returns>
     public unsafe CuiTableSort BeginTable(string id, CuiTableColumn[] columns, int heightKind, float height,
         bool striped, bool compact, bool selectable, bool enabled, int sort, bool descending,
-        int focusHeader, Func<int, string>? trackHeader)
+        int focusHeader, Func<int, string>? trackHeader, string? revealRow = null)
     {
         CheckFrame();
+        if (revealRow is not null) Utf8.Validate(revealRow, nameof(revealRow));
         CheckExtent(heightKind, height, nameof(height));
         ArgumentNullException.ThrowIfNull(columns);
         int count = columns.Length;
@@ -45,7 +47,7 @@ public sealed partial class CuiWindow
             kinds[i] = col.Kind;
             widths[i] = col.Width;
             alignments[i] = col.Align;
-            sortable[i] = col.Sortable ? 1 : 0;
+            sortable[i] = (col.Sortable ? 1 : 0) | (col.DescendingFirst ? 2 : 0);
         }
 
         int desc = descending ? 1 : 0;
@@ -54,7 +56,7 @@ public sealed partial class CuiWindow
         fixed (float* w = widths)
             node = NativeMethods.TableBegin(context, Stable(id), titles, k, w, a, s, count, heightKind, height,
                 striped ? 1 : 0, compact ? 1 : 0, selectable ? 1 : 0, enabled ? 1 : 0,
-                ref sort, ref desc, focusHeader, h);
+                ref sort, ref desc, focusHeader, h, revealRow is null ? null : Stable(revealRow));
         layouts.Add(new(Layout.Table, Node: node));
         if (trackHeader is not null)
             for (int i = 0; i < count; i++) TrackControl(trackHeader(i), headers[i]);

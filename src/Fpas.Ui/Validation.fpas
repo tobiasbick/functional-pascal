@@ -70,6 +70,7 @@ uses Fpas.Ui.Widgets.Containers.ExpandableCards as ExpandableCards;
 uses Fpas.Ui.Widgets.Containers.ExpandableTexts as ExpandableTexts;
 uses Fpas.Ui.Widgets.Containers.Grids as Grids;
 uses Fpas.Ui.Widgets.Conversation.Reactions as Reactions;
+uses Fpas.Ui.Widgets.Desktop.TitleBars as TitleBars;
 uses Fpas.Ui.Widgets.Developer.Terminal as T;
 uses Fpas.Ui.Widgets.Display.Texts as Texts;
 uses Fpas.Ui.Widgets.Feedback.Alerts as Alerts;
@@ -1228,7 +1229,15 @@ requires Profile = Target.Portable or Profile = Target.Terminal or Profile = Tar
         _,
         _,
         _
-      ), E.Element.Toolbar(_, _, _, _), E.Element.NodeEditor(_, _, _, _, _, _):
+      ), E.Element.Toolbar(_, _, _, _), E.Element.NodeEditor(_, _, _, _, _, _), E.Element.Board(
+        _,
+        _,
+        _,
+        _,
+        _,
+        _,
+        _
+      ):
         Canvas.Check of TMsg(Node, Location, Mode, Identify, Visit);
       when E.Element.MenuBar(_, _, _), E.Element.StatusBar(_, _, _), E.Element.DocumentTabs(
         _,
@@ -1350,9 +1359,14 @@ requires Profile = Target.Portable or Profile = Target.Terminal or Profile = Tar
         _,
         const Commands: array of Palettes.Command of TMsg,
         _,
-        _
+        _,
+        const OnQuery: Sys.Func of (string, TMsg)?
       ):
         const At: string := Identify(Id, Location + '/commandPalette');
+        if OnQuery <> null then
+          Rules.RequireProfile(Mode, Rules.Profile.Graphical, At + '/query');
+        end if;
+
         discard Identify(Id + '/query', At);
         for Index: int := 0 to Commands.Length - 1 do
           const Item: Palettes.Command of TMsg := Commands[Index];
@@ -1380,6 +1394,18 @@ requires Profile = Target.Portable or Profile = Target.Terminal or Profile = Tar
         end if;
 
         VisitScrollChildren(Children, At, Flow.Scrolling <> L.ScrollMode.None);
+      when E.Element.TitleBar(
+        const Id: string,
+        const Children: array of E.Element of TMsg,
+        const Settings: TitleBars.Options
+      ):
+        const At: string := Identify(Id, Location + '/titleBar');
+        Rules.RequireProfile(Mode, Rules.Profile.Graphical, At);
+        Rules.CheckText(Settings.Icon, At + '/icon');
+        Rules.CheckText(Settings.Title, At + '/title');
+        for Index: int := 0 to Children.Length - 1 do
+          Visit(Children[Index], At + '[' + Index.ToString() + ']');
+        end for;
       when E.Element.Card(
         const Id: string,
         const Children: array of E.Element of TMsg,
@@ -1868,6 +1894,7 @@ requires Profile = Target.Portable or Profile = Target.Terminal or Profile = Tar
         _,
         _,
         const Shown: bool,
+        _,
         _,
         _,
         _

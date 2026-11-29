@@ -215,6 +215,8 @@
   <data name="Heading.RegexTesterHint" xml:space="preserve"><value>Matches and groups are marked as you type.</value></data>
   <data name="Heading.ReorderableList" xml:space="preserve"><value>Reorderable list</value></data>
   <data name="Heading.ReorderableListHint" xml:space="preserve"><value>Drag a row. The others make room as you go.</value></data>
+  <data name="Heading.Board" xml:space="preserve"><value>Board</value></data>
+  <data name="Heading.BoardHint" xml:space="preserve"><value>Ideas placed freely and joined by lines. Drag an idea to move it, its edges to resize it; drag the empty canvas to pan, Shift and drag to select several. Pull a line from the handles of an idea onto another, or onto empty space for a new idea; double-click empty space for one too. Click a title or a line's label to edit it (select a line to label it); right-click for a menu, Alt and the arrows walk along the lines, Delete removes the selection.</value></data>
   <data name="Heading.ResultCardAndSelectionBar" xml:space="preserve"><value>Result card and selection bar</value></data>
   <data name="Heading.ResultCardAndSelectionBarHint" xml:space="preserve"><value>A picture with its status and caption, and its actions in a floating toolbar. Tick files and a bar slides up; Esc clears.</value></data>
   <data name="Heading.RollingNumber" xml:space="preserve"><value>Rolling number</value></data>

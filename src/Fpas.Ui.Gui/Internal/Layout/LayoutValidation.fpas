@@ -66,7 +66,7 @@ public procedure Check of TMsg(Prepared: V.Prepared of TMsg);
         _,
         _,
         _
-      ), E.Element.CommandPalette(_, const Base: E.Element of TMsg, _, _, _, _):
+      ), E.Element.CommandPalette(_, const Base: E.Element of TMsg, _, _, _, _, _):
         Visit(Base);
       when E.Element.Layered(
         const Children: array of E.Element of TMsg,
@@ -109,6 +109,10 @@ public procedure Check of TMsg(Prepared: V.Prepared of TMsg);
         _,
         const Children: array of E.Element of TMsg,
         _,
+        _
+      ), E.Element.TitleBar(
+        _,
+        const Children: array of E.Element of TMsg,
         _
       ), E.Element.ActionFooter(
         const Children: array of E.Element of TMsg

@@ -36,7 +36,7 @@ end unit;
 | `ReadOnly / Enabled` | false / true. |
 | `ControlSize / MaxUtf8Bytes` | Medium / 255. |
 | `Width / Autofocus` | Null / false. See the [GUI text field options](text-field.md#options-and-defaults). |
-| `Password` | False. GUI masks the query and shows a reveal button. The byte limit is 341 or less. |
+| `Password` | False. GUI masks the query and shows a reveal button. |
 | `OnSubmit` | Optional callback receiving the current query on Enter. |
 
 ## Interaction

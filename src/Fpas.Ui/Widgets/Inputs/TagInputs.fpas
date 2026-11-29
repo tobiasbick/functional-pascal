@@ -11,8 +11,7 @@ public type Options = record
   public Label: string := '';
   // Empty-list hint. Null uses CUI's default and an empty string hides the hint.
   public Placeholder: string? := null;
-  // Maximum number of tags from 1 to 64.
-  // Keep the limit within CUI's visible slots. See [CUI-020](../../../../docs/future/cui-upstream-bugs.md#cui-020).
+  // Maximum number of tags from 1 to 64, the most tags CUI shows.
   public MaxTags: int := 64;
   // Maximum UTF-8 bytes in the tag list, including separators, from 1 to 2047.
   public MaxUtf8Bytes: int := 2047;

@@ -3,7 +3,9 @@
 unit Fpas.Ui.Internal.Mapping.Canvas;
 
 uses Fpas.Ui.Elements as E;
+uses Fpas.Ui.Internal.Mapping.MessageMapping as MessageMapping;
 uses Fpas.Ui.Internal.Mapping.Scopes as Scopes;
+uses Fpas.Ui.Widgets.Canvas.Boards as Boards;
 uses Fpas.Ui.Widgets.Canvas.CanvasControls as CanvasControls;
 uses Fpas.Ui.Widgets.Canvas.FormatBars as FormatBars;
 uses Fpas.Ui.Widgets.Canvas.LiveCursors as LiveCursors;
@@ -14,9 +16,48 @@ uses Fpas.Ui.Widgets.Canvas.SelectionRings as SelectionRings;
 uses Fpas.Ui.Widgets.Desktop.Toolbars as Toolbars;
 uses Fpas.Ui.Widgets.Editors.NodeEditors as NodeEditors;
 uses Fpas.Ui.Widgets.Media.MediaImages as Media;
+uses Fpas.Ui.Widgets.Overlays.Menus as Menus;
 
 uses System as Sys;
 uses System.Collections.Generic as Lists;
+
+function MapItems of (TChild, TParent)(
+  Items: array of Boards.Item of TChild;
+  Child: function(E.Element of TChild): E.Element of TParent
+): array of Boards.Item of TParent;
+begin
+  const Result: Lists.List of Boards.Item of TParent := new Lists.List of Boards.Item of TParent(
+    Items.Length
+  );
+  for Item: Boards.Item of TChild in Items do
+    const Content: Lists.List of E.Element of TParent := new Lists.List of E.Element of TParent(
+      Item.Content.Length
+    );
+    for Part: E.Element of TChild in Item.Content do
+      Content.Add(Child(Part));
+    end for;
+
+    Result.Add(
+      new Boards.Item of TParent(
+        Item.Id,
+        Item.Bounds,
+        Content.ToArray(),
+        Item.Tone,
+        Item.Fill,
+        Item.Border,
+        Item.BorderWidth,
+        Item.Radius,
+        Item.Padding,
+        Item.MinimumWidth,
+        Item.MinimumHeight,
+        Item.FixedSize,
+        Item.Locked
+      )
+    );
+  end for;
+
+  return Result.ToArray();
+end function;
 
 function MapNodes of (TChild, TParent)(
   Items: array of NodeEditors.Node of TChild;
@@ -180,6 +221,24 @@ begin
         Links,
         function(Proposal: NodeEditors.Event): TParent => Messages(Changed(Proposal)),
         Settings
+      );
+    when E.Element.Board(
+      const Id: string,
+      const Viewport: NodeEditors.View,
+      const Items: array of Boards.Item of TChild,
+      const Links: array of Boards.Link,
+      const Changed: function(Boards.Event): TChild,
+      const Settings: Boards.Options,
+      const Menu: Sys.Func of (Boards.Target, array of Menus.Entry of TChild)?
+    ):
+      return (E.Element of TParent).Board(
+        Scopes.Id(Scope, Id),
+        Viewport,
+        MapItems of (TChild, TParent)(Items, Child),
+        Links,
+        function(Proposal: Boards.Event): TParent => Messages(Changed(Proposal)),
+        Settings,
+        MessageMapping.MenuSource of (Boards.Target, TChild, TParent)(Menu, Messages)
       );
     else
       raise new Sys.InvalidOperationException('Expected a canvas element.');

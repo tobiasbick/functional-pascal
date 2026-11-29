@@ -55,11 +55,25 @@ begin
     Enabled,
     C.WantsFocus of TMsg(Frame, Id, Token, Enabled),
     not Frame.PaintingClosed,
-    C.Token('button', F.ClearId(Id))
+    C.Token('button', F.ClearId(Id)),
+    Settings.Password,
+    C.Token('button', F.RevealId(Id))
   );
   Editor.Publish of TMsg(
-    Frame, Id, 'text-area', Value, Result, OnChange, OnSubmit, Enabled,
-    Settings.Label, Settings.Hint, Settings.Error, Settings.Prefix, Settings.Suffix
+    Frame,
+    Id,
+    'text-area',
+    Value,
+    Result,
+    OnChange,
+    OnSubmit,
+    Enabled,
+    Settings.Label,
+    Settings.Hint,
+    Settings.Error,
+    Settings.Prefix,
+    Settings.Suffix,
+    Settings.Password
   );
 end procedure;
 

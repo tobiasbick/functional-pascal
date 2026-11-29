@@ -5,8 +5,8 @@ namespace Fpas.Ui.Gui.Cui;
 
 public sealed partial class CuiWindow
 {
-    // CUI's public cui_key ordinals: F1=56 through F12=67, followed by COUNT.
-    private const int ShortcutKeyCount = 68;
+    // CUI's public cui_key ordinals: F1=56 through F12=67, the punctuation keys 68 through 73, then COUNT.
+    private const int ShortcutKeyCount = 74;
     private readonly byte[] shortcutHeld = new byte[ShortcutKeyCount];
     private int shortcutOwners;
     private uint shortcutEditor;
@@ -44,8 +44,9 @@ public sealed partial class CuiWindow
                 !binding.AllowWhileEditing && (owners & 1) != 0 ||
                 !binding.AllowInOverlays && (owners & 2) != 0) continue;
             // Focused native widgets own editing/navigation and unmodified non-function keys.
+            bool functionKey = binding.Key is >= 56 and < 68;
             if ((owners & 4) != 0 && (binding.Key <= 14 ||
-                binding.Key < 56 && (binding.Modifiers & ~1) == 0)) continue;
+                !functionKey && (binding.Modifiers & ~1) == 0)) continue;
             if (NativeMethods.TakeShortcut(context, binding.Modifiers, binding.Key) != 0) triggered.Add(index);
         }
         return triggered.ToArray();

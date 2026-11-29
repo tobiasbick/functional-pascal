@@ -48,16 +48,6 @@ public sealed partial class CuiWindow
         CheckChartFormat(options.Format);
         float lo = options.Minimum, hi = options.Maximum;
         if (!float.IsFinite(lo) || !float.IsFinite(hi) || lo > hi) throw new ArgumentOutOfRangeException(nameof(options));
-        if (lo == hi)
-        {
-            lo = 1e30f; hi = -1e30f;
-            foreach (float value in values) { lo = Math.Min(lo, value); hi = Math.Max(hi, value); }
-            if (values.Length == 0) { lo = 0; hi = 1; }
-            if (hi <= lo) hi = lo + 1;
-        }
-        // CUI-019 (docs/future/cui-upstream-bugs.md#cui-019): a one-unit expansion can collapse.
-        if (hi <= lo || !float.IsFinite(hi - lo))
-            throw new ArgumentOutOfRangeException(nameof(options), "Supply wider explicit heatmap bounds.");
     }
 
     private static void CheckRadar(CuiChartSeries[] series, string[] axes, CuiRadarOptions options)

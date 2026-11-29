@@ -11,6 +11,7 @@ uses Fpas.Ui.Gui.Internal.Input.ModalFocus as F;
 uses Fpas.Ui.Layout as L;
 uses Fpas.Ui.Widgets.Overlays.CommandPalettes as P;
 
+uses System as Sys;
 uses System.Globalization as Culture;
 
 // Presents the native CommandPalette element.
@@ -24,6 +25,7 @@ uses System.Globalization as Culture;
 // - `Commands`: Entries in native display order.
 // - `Change`: Maps a visibility proposal to a message.
 // - `Shortcut`: Whether primary+K toggles the palette.
+// - `OnQuery`: Optional mapping of a changed search text.
 // - `Horizontal`: Parent layout axis.
 // - `Align`: Parent cross-axis alignment.
 // - `Visit`: Host traversal for the base view.
@@ -35,6 +37,7 @@ public procedure Draw of TMsg(
   Commands: array of P.Command of TMsg;
   Change: function(bool): TMsg;
   Shortcut: bool;
+  OnQuery: Sys.Func of (string, TMsg)?;
   Horizontal: bool;
   Align: L.Alignment;
   Visit: procedure(E.Element of TMsg, C.State of TMsg, bool, L.Alignment)
@@ -98,9 +101,27 @@ begin
       'Type a command or search',
       'palette-query',
       new Cui.CuiRectangle(),
-      Enabled
+      Enabled,
+      Value := Result.Query
     )
   );
+  if Enabled and OnQuery <> null then
+    var Before: string := '';
+    for Control: App.Control in Frame.Previous do
+      if Control.Id = Id + '/query' and Control.Role = 'palette-query' then
+        Before := Control.Value;
+      end if;
+    end for;
+
+    if Result.Query <> Before then
+      case OnQuery of
+        when is Sys.Func of (string, TMsg) as Notify:
+          Frame.Messages.Add(Notify.Invoke(Result.Query));
+        else
+      end case;
+    end if;
+  end if;
+
   for Index: int in Result.Shown do
     Frame.Controls.Add(
       new App.Control(

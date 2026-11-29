@@ -132,20 +132,31 @@ static void line_single_sample_hover(void) {
     destroy(s);
 }
 
-/* CUI-019: a collapsed large range produces NaN geometry. Do not rasterize it. */
-static void range_regression(void) {
+/* Count the vertices of a line chart over the values, and those with a non-finite position. */
+static int range_vertices(const float *values, int count, int *invalid) {
     sample s = create(600, false);
-    float values[] = {1e10f, 1e10f, 1e10f};
-    cui_series series = {"Constant", values, 3, {0}};
+    cui_series series = {"Range", (float *)values, count, {0}};
     cui_begin_frame(s.ui, .04f);
-    cui_line_chart_ex(s.ui, "constant", &series, 1, NULL);
+    cui_line_chart_ex(s.ui, "range", &series, 1, NULL);
     cui_end_frame(s.ui);
     const cui_draw_data *draw = cui_get_draw_data(s.ui);
-    int invalid = 0;
+    *invalid = 0;
     for (int i = 0; i < draw->vertex_count; ++i)
-        if (!isfinite(draw->vertices[i].x) || !isfinite(draw->vertices[i].y)) ++invalid;
-    CHECK(invalid > 0);
+        if (!isfinite(draw->vertices[i].x) || !isfinite(draw->vertices[i].y)) ++*invalid;
+    const int total = draw->vertex_count;
     destroy(s);
+    return total;
+}
+
+/* Large constant ranges and ranges narrower than a float resolves draw finite geometry. */
+static void range_regression(void) {
+    const float constant[] = {1e10f, 1e10f, 1e10f}, narrow[] = {1e10f, 10000001024.0f, 1e10f};
+    int invalid;
+    CHECK(range_vertices(constant, 3, &invalid) > 0 && invalid == 0);
+    CHECK(range_vertices(narrow, 3, &invalid) > 0 && invalid == 0);
+    /* CUI-178: a span that overflows float produces NaN geometry. Do not rasterize it. */
+    const float overflow[] = {-3e38f, 3e38f, 0};
+    CHECK(range_vertices(overflow, 3, &invalid) > 0 && invalid > 0);
 }
 
 static void pattern_meter_retirement(void) {

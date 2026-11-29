@@ -42,6 +42,7 @@ end unit;
 | `Delta / DeltaLabel` | 0 / empty. Zero with an empty label hides the trend. A label replaces the formatted percentage. |
 | `LowerIsBetter` | false. Set true when a decrease is favorable. |
 | `Spark` | Empty. Supply at least two finite samples to draw a sparkline. |
+| `Color` | Automatic keeps the text color. A theme token such as `Danger` colors the value for a reading whose state matters more than its change; the change keeps its own color. |
 | `Icon / Width` | Empty / Fill. |
 
 ## Usage
@@ -60,6 +61,7 @@ them without emitting input events. Use a responsive Grid for several tiles.
 
 ## Source files
 
+- [Metric color, JSON selection and title bar tests](../../../../tests/Fpas.Ui.Gui.Cui.Tests/Display/CuiPinAdditionsTests.cs)
 - `src/Fpas.Ui.Gui/Internal/Widgets/Charts/`
   - [Metric.fpas](../../../../src/Fpas.Ui.Gui/Internal/Widgets/Charts/Metric.fpas)
 - `src/Fpas.Ui.Gui.Cui/Interop/Charts/`

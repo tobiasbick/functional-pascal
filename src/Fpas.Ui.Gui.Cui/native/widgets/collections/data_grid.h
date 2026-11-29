@@ -4,7 +4,8 @@
 /** Begins a virtual grid; pair with end in this frame, building rows in [range[0], range[1]).
  * titles, widths and flags contain columns entries (1..32); columns are copied to frame storage.
  * Column flags: low three bits are a cui_text_align value (start, center, right, left, end).
- * Bit value 8 is sortable, 16 is fixed, and remaining bits encode priority (0..255 shifted left five).
+ * Bit value 8 is sortable, 16 is fixed, priority (0..255) is shifted left five, and 8192 makes the
+ * first click on a sortable header sort high to low.
  * rows is nonnegative; selected is NULL or rows input bytes, copied for the frame.
  * state[4] is sort column (-2 disables sorting, -1 unsorted), descending, cursor and anchor
  * (cursor/anchor are -1 or valid row indices). State is copied back by end.

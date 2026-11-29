@@ -1008,6 +1008,10 @@ pages demonstrate their native controls and model updates.
 - `NodeEditors.NodeEditor` renders the supplied nodes, pins, links and
   composed node bodies. The model owns pan, zoom and positions and decides
   whether to apply proposed links or deletions.
+- `Boards.Board` places items with any content on a canvas and joins them
+  with lines. The model owns pan, zoom, rectangles, items and lines; the board
+  proposes moves, resizes, deletions, new lines, drops, activations and kept
+  labels, and an optional menu serves items, lines and the empty canvas.
 - `CanvasControls.CanvasControls` adds the native zoom rail over a child.
   It proposes pan, zoom and toggle states. `LiveCursors.LiveCursors` adds
   the shared collaborators to the same child. `PresencePills.PresencePill`
@@ -1296,9 +1300,8 @@ focus and selection. Disabled fields block input to the editor and its
 buttons.
 
 Values are single lines bounded by `MaxUtf8Bytes`, excluding the terminator.
-The default is 255 bytes. Password fields support up to 341 bytes so CUI can
-measure the masked caret and selection. The native eye can reveal the value
-on screen. GUI snapshots omit password values even when revealed.
+The default is 255 bytes. The native eye can reveal a password value on
+screen. GUI snapshots omit password values even when revealed.
 
 The [terminal text field](tui/inputs/text-field.md) supports labels,
 placeholders, hints, errors, read-only and disabled states, horizontal caret
@@ -1328,7 +1331,8 @@ enclosing viewport at an edge.
 `Height` is in logical units and defaults to 96. Zero uses the host default
 and a negative value fills available space. A submit callback can receive the
 accepted text on Ctrl+Enter. Prefix and suffix stay outside the editable
-value on the GUI. The [terminal text area](tui/inputs/text-area.md) supports
+value on the GUI. `Password` masks each character on the GUI and keeps the
+line breaks; snapshots omit the value. The [terminal text area](tui/inputs/text-area.md) supports
 keyboard selection, the shared byte limit, label, placeholder, hint, error
 and read-only mode. See the [GUI text area options](gui/inputs/text-area.md#options-and-defaults)
 for native width and first-frame focus.

@@ -1,0 +1,398 @@
+// [Documentation](../../../../../../docs/ui/gui/canvas-and-bars/board.md)
+
+unit GuiGallery.Pages.Canvas.TripBoard;
+
+uses Fpas.Ui.Elements as E;
+uses Fpas.Ui.Layout as L;
+uses Fpas.Ui.Styles as S;
+uses Fpas.Ui.Widgets.Canvas.Boards as Boards;
+uses Fpas.Ui.Widgets.Canvas.CanvasControls as C;
+uses Fpas.Ui.Widgets.Editors.NodeEditors as N;
+uses Fpas.Ui.Widgets.Inputs.Checkboxes as Check;
+uses Fpas.Ui.Widgets.Inputs.InlineEdits as Inline;
+uses Fpas.Ui.Widgets.Overlays.Menus as M;
+
+uses GuiGallery.Pages.Canvas.Ideas as Trip;
+uses GuiGallery.Pages.Canvas.State as State;
+uses System as Sys;
+uses System.Collections.Generic as Lists;
+
+// The most ideas and lines the example keeps, as in the CUI gallery.
+const MaxIdeas: int := 16;
+const MaxLines: int := 32;
+
+function Glyph(Code: int): string;
+begin
+  return Sys.Char.ConvertFromUtf32(Code);
+end function;
+
+function ToneOf(Model: State.Model; Id: int): S.Tone;
+begin
+  for Idea: Trip.Idea in Model.Ideas do
+    if Idea.Id = Id then
+      return Idea.Tone;
+    end if;
+  end for;
+
+  return S.Tone.Neutral;
+end function;
+
+function Content(Idea: Trip.Idea; Model: State.Model): array of E.Element of State.Msg;
+begin
+  const Parts: Lists.List of E.Element of State.Msg := new Lists.List of E.Element of State.Msg();
+  Parts.Add(
+    Inline.InlineEdit of State.Msg(
+      'canvas-board-title-' + Idea.Id.ToString(), Idea.Title,
+      function(Value: string): State.Msg => State.Msg.Retitle(Idea.Id, Value),
+      new Inline.Options(Width := L.Extent.Fill)
+    )
+  );
+  if Idea.Note <> '' then
+    Parts.Add(E.Styled of State.Msg(E.Text of State.Msg(Idea.Note), S.Role.Caption));
+  end if;
+
+  if Idea.Id = 2 then
+    const Names: array of string := ['Hiking boots', 'Rain jacket', 'Camera'];
+    for Index: int := 0 to Names.Length - 1 do
+      Parts.Add(
+        Check.Checkbox of State.Msg(
+          'canvas-board-pack-' + Index.ToString(), Names[Index], Model.Packed[Index],
+          function(Value: bool): State.Msg => State.Msg.Pack(Index, Value)
+        )
+      );
+    end for;
+  end if;
+
+  return Parts.ToArray();
+end function;
+
+// Frames every idea where it is now; an idea whose height follows its content counts about 90 tall.
+function Fit(Model: State.Model): C.Bounds?;
+begin
+  if Model.Ideas.Length = 0 then
+    return null;
+  end if;
+
+  var Left: float := float.MaxValue;
+  var Top: float := float.MaxValue;
+  var Right: float := float.MinValue;
+  var Bottom: float := float.MinValue;
+  for Idea: Trip.Idea in Model.Ideas do
+    const Box: Boards.Rect := Idea.Bounds;
+    Left := Sys.MathF.Min(Left, Box.X);
+    Top := Sys.MathF.Min(Top, Box.Y);
+    Right := Sys.MathF.Max(Right, Box.X + Box.Width);
+    Bottom := Sys.MathF.Max(
+      Bottom, Box.Y + if Box.Height > 0.0F then
+        Box.Height
+      else
+        90.0F
+      end if
+    );
+  end for;
+
+  return new C.Bounds(Left, Top, Right - Left, Bottom - Top);
+end function;
+
+function Menu(Target: Boards.Target): array of M.Entry of State.Msg;
+begin
+  const Trash: string := Glyph($E18E);
+  if Target.Item >= 0 then
+    return [
+      (M.Entry of State.Msg).Action(
+        new M.Item of State.Msg(
+          'delete-idea',
+          'Delete idea',
+          State.Msg.DeleteIdea(Target.Item),
+          Icon := Trash
+        )
+      )
+    ];
+  end if;
+
+  if Target.Link >= 0 then
+    return [
+      (M.Entry of State.Msg).Action(
+        new M.Item of State.Msg(
+          'delete-line',
+          'Delete line',
+          State.Msg.DeleteLine(Target.Link),
+          Icon := Trash
+        )
+      )
+    ];
+  end if;
+
+  return [
+    (M.Entry of State.Msg).Action(
+      new M.Item of State.Msg(
+        'new-idea',
+        'New idea here',
+        State.Msg.NewIdea(Target.X, Target.Y),
+        Icon := Glyph($E13D)
+      )
+    )
+  ];
+end function;
+
+// The trip board from the CUI gallery's Canvas page, with its zoom rail.
+// ## Parameters
+// - `Model`: Current page state.
+// ## Returns
+// The board and its canvas controls.
+public function View(Model: State.Model): E.Element of State.Msg;
+begin
+  const Items: Lists.List of Boards.Item of State.Msg := new Lists.List of Boards.Item of State.Msg();
+  for Idea: Trip.Idea in Model.Ideas do
+    Items.Add(
+      new Boards.Item of State.Msg(
+        Id := Idea.Id,
+        Bounds := Idea.Bounds,
+        Content := Content(Idea, Model),
+        Tone := Idea.Tone,
+        Radius := if Idea.Pill then
+          -1.0F
+        else
+          0.0F
+        end if
+      )
+    );
+  end for;
+  const Links: Lists.List of Boards.Link := new Lists.List of Boards.Link();
+  for Line: Trip.Line in Model.Lines do
+    Links.Add(
+      new Boards.Link(
+        Id := Line.Id,
+        From := Line.From,
+        To := Line.To,
+        Label := Line.Label,
+        EditableLabel := true,
+        Dash := if Line.Dashed then
+          Boards.Dash.Dashed
+        else
+          Boards.Dash.Solid
+        end if,
+        EndCap := Boards.Cap.Arrow,
+        Tone := ToneOf(Model, Line.To)
+      )
+    );
+  end for;
+  const Height: L.Extent := L.Extent.Fixed(L.Measure.Logical(360));
+  const Board: E.Element of State.Msg := Boards.Board of State.Msg(
+    'board-trip',
+    Model.BoardView,
+    Items.ToArray(),
+    Links.ToArray(),
+    State.Msg.Board,
+    new Boards.Options(Height := Height),
+    Menu
+  );
+  return C.CanvasControls of State.Msg(
+    'board-trip-zoom',
+    Model.BoardView,
+    [],
+    State.Msg.BoardRail,
+    Board,
+    new C.Options(Content := Fit(Model))
+  );
+end function;
+
+function WithoutLines(Lines: array of Trip.Line; Item: int): array of Trip.Line;
+begin
+  const Kept: Lists.List of Trip.Line := new Lists.List of Trip.Line();
+  for Line: Trip.Line in Lines do
+    if Line.From <> Item and Line.To <> Item then
+      Kept.Add(Line);
+    end if;
+  end for;
+
+  return Kept.ToArray();
+end function;
+
+function WithoutLine(Lines: array of Trip.Line; Id: int): array of Trip.Line;
+begin
+  const Kept: Lists.List of Trip.Line := new Lists.List of Trip.Line();
+  for Line: Trip.Line in Lines do
+    if Line.Id <> Id then
+      Kept.Add(Line);
+    end if;
+  end for;
+
+  return Kept.ToArray();
+end function;
+
+function Delete(Model: State.Model; Id: int): State.Model;
+begin
+  const Kept: Lists.List of Trip.Idea := new Lists.List of Trip.Idea();
+  for Idea: Trip.Idea in Model.Ideas do
+    if Idea.Id <> Id then
+      Kept.Add(Idea);
+    end if;
+  end for;
+
+  return Model with
+    Ideas := Kept.ToArray();
+    Lines := WithoutLines(Model.Lines, Id);
+  end with;
+end function;
+
+function Join(Model: State.Model; From: int; To: int): State.Model;
+begin
+  if Model.Lines.Length >= MaxLines then
+    return Model;
+  end if;
+
+  const Lines: Lists.List of Trip.Line := new Lists.List of Trip.Line(Model.Lines);
+  Lines.Add(new Trip.Line(Model.NextLine, From, To));
+  return Model with
+    Lines := Lines.ToArray();
+    NextLine := Model.NextLine + 1;
+  end with;
+end function;
+
+function Add(Model: State.Model; X: float; Y: float; Tone: S.Tone; From: int): State.Model;
+begin
+  if Model.Ideas.Length >= MaxIdeas then
+    return Model;
+  end if;
+
+  var Id: int := 0;
+  for Idea: Trip.Idea in Model.Ideas do
+    Id := Sys.Math.Max(Id, Idea.Id + 1);
+  end for;
+  const Ideas: Lists.List of Trip.Idea := new Lists.List of Trip.Idea(Model.Ideas);
+  Ideas.Add(
+    new Trip.Idea(Id, new Boards.Rect(X - 80.0F, Y - 20.0F, 160.0F, 0.0F), 'New idea', '', Tone)
+  );
+  const Added: State.Model := Model with
+    Ideas := Ideas.ToArray();
+  end with;
+  return if From >= 0 then
+    Join(Added, From, Id)
+  else
+    Added
+  end if;
+end function;
+
+function Place(Model: State.Model; Id: int; Bounds: Boards.Rect): State.Model;
+begin
+  const Ideas: array of Trip.Idea := cast Model.Ideas.Clone() as array of Trip.Idea;
+  for Index: int := 0 to Ideas.Length - 1 do
+    if Ideas[Index].Id = Id then
+      Ideas[Index] := Ideas[Index] with
+        Bounds := Bounds;
+      end with;
+    end if;
+  end for;
+
+  return Model with
+    Ideas := Ideas;
+  end with;
+end function;
+
+function Relabel(Model: State.Model; Id: int; Label: string): State.Model;
+begin
+  const Lines: array of Trip.Line := cast Model.Lines.Clone() as array of Trip.Line;
+  for Index: int := 0 to Lines.Length - 1 do
+    if Lines[Index].Id = Id then
+      Lines[Index] := Lines[Index] with
+        Label := Label;
+      end with;
+    end if;
+  end for;
+
+  return Model with
+    Lines := Lines;
+  end with;
+end function;
+
+// Applies a board proposal to the trip.
+// ## Parameters
+// - `Model`: Current page state.
+// - `Value`: The board's proposal.
+// ## Returns
+// The page state with the change applied.
+public function Apply(Model: State.Model; Value: Boards.Event): State.Model;
+begin
+  return case Value of
+    when Boards.Event.Pan(const View: N.View): Model with
+      BoardView := View;
+    end with;
+    when Boards.Event.Move(const Id: int, const Bounds: Boards.Rect): Place(Model, Id, Bounds);
+    when Boards.Event.Delete(const Id: int): Delete(Model, Id);
+    when Boards.Event.Unlink(const Id: int): Model with
+      Lines := WithoutLine(Model.Lines, Id);
+    end with;
+    when Boards.Event.Relabel(const Id: int, const Label: string): Relabel(Model, Id, Label);
+    when Boards.Event.Connect(const From: int, const To: int): Join(Model, From, To);
+    when Boards.Event.Drop(const From: int, const X: float, const Y: float): Add(
+      Model, X, Y, ToneOf(Model, From), From
+    );
+    when Boards.Event.Activate(const Id: int, const X: float, const Y: float): if Id < 0 then
+        Add(Model, X, Y, S.Tone.Neutral, -1)
+      else
+        Model
+      end if;
+  end case;
+end function;
+
+// Adds a neutral idea at a canvas point, from the context menu.
+// ## Parameters
+// - `Model`: Current page state.
+// - `X`: Horizontal canvas point.
+// - `Y`: Vertical canvas point.
+// ## Returns
+// The page state with the idea added.
+public function NewIdea(Model: State.Model; X: float; Y: float): State.Model;
+begin
+  return Add(Model, X, Y, S.Tone.Neutral, -1);
+end function;
+
+// Removes an idea and its lines, from the context menu.
+// ## Parameters
+// - `Model`: Current page state.
+// - `Id`: The idea.
+// ## Returns
+// The page state without the idea.
+public function DeleteIdea(Model: State.Model; Id: int): State.Model;
+begin
+  return Delete(Model, Id);
+end function;
+
+// Removes a line, from the context menu.
+// ## Parameters
+// - `Model`: Current page state.
+// - `Id`: The line.
+// ## Returns
+// The page state without the line.
+public function DeleteLine(Model: State.Model; Id: int): State.Model;
+begin
+  return Model with
+    Lines := WithoutLine(Model.Lines, Id);
+  end with;
+end function;
+
+// Renames an idea.
+// ## Parameters
+// - `Model`: Current page state.
+// - `Id`: The idea.
+// - `Title`: Its new title.
+// ## Returns
+// The page state with the title changed.
+public function Retitle(Model: State.Model; Id: int; Title: string): State.Model;
+begin
+  const Ideas: array of Trip.Idea := cast Model.Ideas.Clone() as array of Trip.Idea;
+  for Index: int := 0 to Ideas.Length - 1 do
+    if Ideas[Index].Id = Id then
+      Ideas[Index] := Ideas[Index] with
+        Title := Title;
+      end with;
+    end if;
+  end for;
+
+  return Model with
+    Ideas := Ideas;
+  end with;
+end function;
+
+end unit;

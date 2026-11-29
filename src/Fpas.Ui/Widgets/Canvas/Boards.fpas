@@ -1,0 +1,209 @@
+// [Documentation](../../../../docs/ui/gui/canvas-and-bars/board.md)
+
+unit Fpas.Ui.Widgets.Canvas.Boards;
+
+uses Fpas.Ui.Elements as E;
+uses Fpas.Ui.Layout as L;
+uses Fpas.Ui.Styles as S;
+uses Fpas.Ui.Widgets.Charts.Charts as Charts;
+uses Fpas.Ui.Widgets.Editors.NodeEditors as N;
+uses Fpas.Ui.Widgets.Overlays.Menus as M;
+
+uses System as Sys;
+
+// An item's rectangle in canvas points.
+public type Rect = record
+  // Left edge.
+  public X: float := 0.0F;
+  // Top edge.
+  public Y: float := 0.0F;
+  // Width. Zero is 160.
+  public Width: float := 0.0F;
+  // Height. Zero follows the content.
+  public Height: float := 0.0F;
+end record;
+
+// A box on the board that holds any content.
+// ## Type parameters
+// - `TMsg`: Application message type.
+public type Item of TMsg = record
+  // Unique item identity within the board.
+  public Id: int;
+  // Rectangle in canvas points. The board proposes a new one when the item moves or is resized.
+  public Bounds: Rect;
+  // Content laid out at 100% and scaled with the view. Another board cannot go inside.
+  public Content: array of E.Element of TMsg := [];
+  // The background is a light tint of this tone when Fill is automatic. Neutral uses the surface.
+  public Tone: S.Tone := S.Tone.Neutral;
+  // Background. Automatic uses the tone. Keep a custom fill light in a light theme.
+  public Fill: Charts.Color := Charts.Color.Automatic;
+  // Border. Automatic follows the fill's tone.
+  public Border: Charts.Color := Charts.Color.Automatic;
+  // Border width. Zero uses one point and a negative value omits the border.
+  public BorderWidth: float := 0.0F;
+  // Corner radius. Zero uses the theme's control radius and a negative value draws a pill.
+  public Radius: float := 0.0F;
+  // Space around the content. Zero uses 12.
+  public Padding: float := 0.0F;
+  // Resizing stops at this width. Zero uses 64.
+  public MinimumWidth: float := 0.0F;
+  // Resizing stops at this height. Zero uses 32.
+  public MinimumHeight: float := 0.0F;
+  // Whether the edges do not resize the item.
+  public FixedSize: bool := false;
+  // Whether the item cannot be moved, resized or deleted. It can still be selected.
+  public Locked: bool := false;
+end record;
+
+// How a line runs between two items.
+public type Path = enum: byte
+  // Leaves and enters the sides facing each other in a soft curve.
+  Curve;
+  // Runs from centre to centre, cut at the edges.
+  Straight;
+  // Joins the sides facing each other in right angles with rounded corners.
+  Elbow;
+end enum;
+
+// How a line is stroked.
+public type Dash = enum: byte
+  // A solid line.
+  Solid;
+  // A dashed line.
+  Dashed;
+  // A dotted line.
+  Dotted;
+end enum;
+
+// What a line shows where it meets an item.
+public type Cap = enum: byte
+  // Nothing.
+  None;
+  // A filled arrowhead touching the item.
+  Arrow;
+  // A dot on the item's edge.
+  Dot;
+end enum;
+
+// A line between two items, drawn under them.
+public type Link = record
+  // Unique line identity within the board.
+  public Id: int;
+  // The item the line leaves.
+  public From: int;
+  // The item the line enters.
+  public To: int;
+  // Text in a pill halfway along the line. Empty omits it.
+  public Label: string := '';
+  // Whether a click edits the label in place. An empty editable label shows while the line is selected.
+  public EditableLabel: bool := false;
+  // How the line runs.
+  public Path: Path := Path.Curve;
+  // How the line is stroked.
+  public Dash: Dash := Dash.Solid;
+  // What the line shows at the From item.
+  public StartCap: Cap := Cap.None;
+  // What the line shows at the To item.
+  public EndCap: Cap := Cap.None;
+  // Width in points at 100%. Zero uses 1.5.
+  public Width: float := 0.0F;
+  // Line color. Automatic uses the tone.
+  public Color: Charts.Color := Charts.Color.Automatic;
+  // Line tone. Neutral uses the theme's strong border color.
+  public Tone: S.Tone := S.Tone.Neutral;
+end record;
+
+// What an open context menu is for.
+public type Target = record
+  // The item, or minus one.
+  public Item: int;
+  // The line, or minus one. Both are minus one on the empty canvas.
+  public Link: int;
+  // Horizontal canvas point.
+  public X: float;
+  // Vertical canvas point.
+  public Y: float;
+end record;
+
+// Board settings.
+public type Options = record
+  // Preferred width.
+  public Width: L.Extent := L.Extent.Fill;
+  // Preferred height.
+  public Height: L.Extent := L.Extent.Fixed(L.Measure.Logical(480));
+  // Minimum zoom, or zero for 10%.
+  public MinimumZoom: float := 0.0F;
+  // Maximum zoom, or zero for 400%.
+  public MaximumZoom: float := 0.0F;
+  // Grid step in canvas points that moved and resized items land on. Zero turns it off.
+  public Snap: float := 0.0F;
+  // Hides the canvas grid.
+  public HideGrid: bool := false;
+  // Shows an overview in the bottom right corner.
+  public Minimap: bool := false;
+  // Dragging the empty canvas draws a selection marquee, and Shift with a drag pans.
+  public DragSelects: bool := false;
+  // Allows only panning, zooming and selection.
+  public ReadOnly: bool := false;
+  // Shows handles on items so lines can be drawn from the board.
+  public Connect: bool := true;
+  // Whether the board accepts input.
+  public Enabled: bool := true;
+end record;
+
+// Changes proposed by the board.
+public type Event = variant
+  // The canvas was panned or zoomed.
+  Pan(Value: N.View);
+  // An item was moved or resized.
+  Move(Id: int; Bounds: Rect);
+  // An item was deleted. Its lines are reported with Unlink.
+  Delete(Id: int);
+  // A line was removed.
+  Unlink(Id: int);
+  // An editable label was changed and kept.
+  Relabel(Id: int; Label: string);
+  // A line was pulled from one item onto another. The board does not propose a second line between two items.
+  Connect(From: int; To: int);
+  // A line was dropped on the empty canvas at a point, for a new item joined to From.
+  Drop(From: int; X: float; Y: float);
+  // An item was double-clicked or given Enter, or the empty canvas double-clicked with Id minus one.
+  Activate(Id: int; X: float; Y: float);
+end variant;
+
+// Builds a board: boxes placed freely on a canvas, joined by lines.
+// ## Type parameters
+// - `TMsg`: Application message type.
+// ## Parameters
+// - `Id`: Stable widget identity.
+// - `Viewport`: Current pan and zoom.
+// - `Items`: Items and their content.
+// - `Links`: Current lines.
+// - `Changed`: Maps the board's proposals to messages.
+// - `Settings`: Optional board settings.
+// - `Menu`: Optional context menu for an item, a line or the empty canvas.
+// ## Returns
+// A graphical element.
+public function Board of TMsg(
+  Id: string;
+  Viewport: N.View;
+  Items: array of Item of TMsg;
+  Links: array of Link;
+  Changed: function(Event): TMsg;
+  Settings: Options? := null;
+  Menu: Sys.Func of (Target, array of M.Entry of TMsg)? := null
+): E.Element of TMsg;
+requires Id <> '';
+begin
+  return (E.Element of TMsg).Board(
+    Id,
+    Viewport,
+    Items,
+    Links,
+    Changed,
+    Settings ?? new Options(),
+    Menu
+  );
+end function;
+
+end unit;

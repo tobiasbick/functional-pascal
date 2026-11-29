@@ -50,6 +50,10 @@ begin
   if Settings.ExpandDepth < 0 then
     R.Reject(At, 'Initial JSON depth must be nonnegative.');
   end if;
+
+  if Settings.MaxNodes < 0 then
+    R.Reject(At, 'The JSON value limit must be nonnegative.');
+  end if;
 end procedure;
 
 // Validates a readout and its presentation.

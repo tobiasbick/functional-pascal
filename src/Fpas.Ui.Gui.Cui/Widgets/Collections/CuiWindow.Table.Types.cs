@@ -9,7 +9,9 @@ namespace Fpas.Ui.Gui.Cui.Widgets.Collections;
 /// <param name="Width">Extent value or grow weight.</param>
 /// <param name="Align">Native text alignment: start, center, right, left, or end, in that order.</param>
 /// <param name="Sortable">Whether the header can be sorted.</param>
-public readonly record struct CuiTableColumn(string Title, int Kind, float Width, int Align, bool Sortable);
+/// <param name="DescendingFirst">Whether the first click on the header sorts high to low.</param>
+public readonly record struct CuiTableColumn(string Title, int Kind, float Width, int Align, bool Sortable,
+    bool DescendingFirst = false);
 
 /// <summary>The sort proposed by the native header.</summary>
 /// <param name="Column">Zero-based column, minus one for unsorted, or minus two for no sorting.</param>

@@ -10,7 +10,9 @@ namespace Fpas.Ui.Gui.Cui.Widgets.Collections;
 /// <param name="Sortable">Whether to propose sorting.</param>
 /// <param name="Fixed">Whether to suppress resizing.</param>
 /// <param name="Priority">Responsive hiding priority, with zero always visible.</param>
-public readonly record struct CuiGridColumn(string Title, float Width, int Alignment, bool Sortable, bool Fixed, int Priority);
+/// <param name="DescendingFirst">Whether the first click on the header sorts high to low.</param>
+public readonly record struct CuiGridColumn(string Title, float Width, int Alignment, bool Sortable, bool Fixed, int Priority,
+    bool DescendingFirst = false);
 
 /// <summary>Grid viewport and proposed model state.</summary>
 /// <param name="First">First realized row.</param>

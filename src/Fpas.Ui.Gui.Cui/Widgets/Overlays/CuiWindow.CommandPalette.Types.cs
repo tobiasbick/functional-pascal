@@ -14,4 +14,5 @@ public readonly record struct CuiPaletteCommand(string Title, string? Icon, stri
 /// <param name="Open">Proposed visibility.</param>
 /// <param name="Selected">Selected command, or minus one.</param>
 /// <param name="Shown">Indices present in the filtered view.</param>
-public readonly record struct CuiPaletteResult(bool Open, int Selected, int[] Shown);
+/// <param name="Query">Text in the search field this frame; empty while closed.</param>
+public readonly record struct CuiPaletteResult(bool Open, int Selected, int[] Shown, string Query = "");

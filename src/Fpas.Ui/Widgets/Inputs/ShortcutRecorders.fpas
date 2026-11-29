@@ -145,6 +145,18 @@ public type Key = enum: byte
   F11;
   // F12 key.
   F12;
+  // Left bracket key.
+  LeftBracket;
+  // Right bracket key.
+  RightBracket;
+  // Semicolon key.
+  Semicolon;
+  // Apostrophe key.
+  Apostrophe;
+  // Backslash key.
+  Backslash;
+  // Grave accent key.
+  Grave;
 end enum;
 
 // Combinable native modifier flags.

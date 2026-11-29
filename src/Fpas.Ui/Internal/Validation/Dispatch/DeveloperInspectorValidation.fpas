@@ -136,7 +136,7 @@ begin
 
       for Item: Keymaps.Binding in Bindings do
         Rules.CheckText(Item.Action, At);
-        if Item.Modifiers < 0 or Item.Modifiers > 15 or Item.Key < 0 or Item.Key >= 68
+        if Item.Modifiers < 0 or Item.Modifiers > 15 or Item.Key < 0 or Item.Key >= 74
           or Item.Category < 0
         then
           Fail(At);

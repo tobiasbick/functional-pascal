@@ -1,6 +1,6 @@
 # CUI widget inventory
 
-All 220 catalog entries have GUI acceptance and link to their GUI guides.
+All 222 catalog entries link to their GUI guides; 220 have GUI acceptance.
 Each entry records the tested behavior and terminal coverage where available. See the
 [FPAS widget reference](ui/widgets.md) for public API contracts.
 The [CUI API coverage](cui-api-coverage.md) classifies native application services,
@@ -176,8 +176,8 @@ text, glyphs, keycaps, images and the interactive swatch canvas.
   after resizing. Feedback uses CUI's Around justification for the Goals rings.
   The graphical profile is required.
 - [x] <a id="cui_metric"></a>[Metric](ui/gui/overview/metric.md) (`cui_metric`). [API][fpas-surfaces]. Overview shows the original
-  three tiles, including the Frame time trend and sparkline. The graphical
-  profile is required.
+  three tiles, including the Frame time trend and sparkline. `Color` colors
+  the value (`.color`). The graphical profile is required.
 - [x] <a id="cui_empty_state"></a>[Empty state](ui/gui/feedback/empty-state.md) (`cui_empty_state`). [API][fpas-surfaces]. Feedback shows
   No projects yet. The gallery activates New project and verifies the original
   success toast. The graphical profile is required.
@@ -280,7 +280,9 @@ and widget options.
   Windows Software and OpenGL cover LF insertion, Unicode editing, visual-line
   movement, Ctrl+Enter submission with displayed affixes, and wheel routing
   inside an enclosing viewport. The native adapter regression also covers mixed
-  wheel axes and edge handoff using CUI's own routing. The [terminal text area](ui/tui/inputs/text-area.md) uses the same About example, with wrapping and wheel handoff.
+  wheel axes and edge handoff using CUI's own routing. `Password` masks the
+  text with a bullet per character and the native reveal button; a binding
+  test compares masked texts that break at different words. The [terminal text area](ui/tui/inputs/text-area.md) uses the same About example, with wrapping and wheel handoff.
 - [x] <a id="cui_number"></a>[Number field, including suffix](ui/gui/inputs/number-field.md) (`cui_number`): [API][fpas-number-field].
   Inputs shows Seats with model-owned bounds, native step buttons and editable
   numeric text. CUI validates finite drafts and refreshes committed or blurred
@@ -498,6 +500,11 @@ editor bars, document tabs, docking and split panes.
   The Windows gallery switches encoding through the keyed native item. The TUI
   App chrome page uses the same status items and lets users cycle indentation,
   encoding and language. Narrow terminals show fewer items.
+- [ ] <a id="cui_title_bar"></a>[Title bar](ui/gui/app-chrome/title-bar.md) (`cui_title_bar`,
+  `cui_app_desc.custom_title_bar`): `TitleBars.TitleBar` and
+  `Desktop.Options.CustomTitleBar`. Builds and binding checks cover the bar;
+  the gallery example, captures and Windows frame checks are open.
+  TUI: graphical profile required.
 - [x] <a id="cui_dockspace"></a>[Docking workspace and panels](ui/gui/app-chrome/dockspace.md) (`cui_dockspace`, `cui_dock_panel`): App chrome
   shows the reference panel arrangement, panel toggles and layout reset. Tests
   cover native drag, close, reopen, layout serialization and invalid restore.
@@ -554,7 +561,8 @@ for gallery screenshots, FPAS examples and widget options.
   Windows Software and OpenGL checks cover native search, Enter activation,
   Escape with focus return and Ctrl+K. The visible panel interior matches the
   pinned reference in both renderers. CUI leaves keyboard input available
-  while the palette exits.
+  while the palette exits. `OnQueryChange` reports the search text
+  (`cui_command_palette_query`).
   The graphical profile is required.
 - [x] <a id="cui_accordion"></a>[Accordion](ui/gui/data-display/accordion.md) (`cui_accordion_begin`, `cui_accordion_end`): [API][fpas-accordion]. Data display shows the original
   three questions. Native headers propose model-owned expansion; pointer,
@@ -696,7 +704,9 @@ table, tree, list items, reorderable list, accordion and virtual list.
 - [x] <a id="cui_table"></a>[Table, rows, and cells](ui/gui/data-display/table.md) (`cui_table`, `cui_table_row`, `cui_table_cell`,
   `cui_table_cell_text`): [API][fpas-data-display]. Data display shows the
   original People example. Windows checks cover reversing the sort, selecting a
-  row and the focus rings on headers and rows. The [terminal table](ui/tui/data-display/table.md)
+  row and the focus rings on headers and rows. Columns accept
+  `DescendingFirst`, and `Scrolls.RevealRow` reveals a row
+  (`cui_table_reveal_row`). The [terminal table](ui/tui/data-display/table.md)
   shows the same people, sort and selection with text cells.
 
 The terminal table can preserve wide columns and pan its header and body together with Ctrl+Left and Ctrl+Right.
@@ -718,7 +728,8 @@ See [Data grid](ui/gui/data-grid/README.md) for screenshots and FPAS examples.
   [API](ui/widgets.md#data-grid-filter-bar-and-tree-table).
   The original People demo realizes rows on demand from 2,000 records.
   Windows checks cover sorting, column resizing, range selection, editing and
-  scrolling, including shrinking while scrolled.
+  scrolling, including shrinking while scrolled. Columns accept
+  `DescendingFirst`.
 - [x] <a id="cui_filter_bar"></a>[Filter bar](ui/gui/data-grid/filter-bar.md) (`cui_filter_bar`): the original Team, Status and Role filters
   and Search field. Windows checks cover search, clearing and adding a filter.
   CUI opens the newly added chip's value menu. The
@@ -765,7 +776,9 @@ for gallery screenshots and FPAS examples.
   indentation, clipboard bytes, copy focus and scroll bounds.
 - [x] <a id="cui_json_view"></a>[JSON viewer](ui/gui/code/json-viewer.md) (`cui_json_view`): the Code page reproduces the expandable
   document and native parse error. Native checks cover folding, scroll
-  bounds, invalid numbers and string escapes.
+  bounds, invalid numbers and string escapes. `MaxNodes` sets the value
+  limit, and `OnSelect` reports the selected path and value
+  (`cui_json_view_selected_path`, `cui_json_view_selected_value`).
 
   See the [Code gallery comparison](future/cui-compare/README.md#code-evidence)
   for layout and interaction checks for both widgets.
@@ -879,8 +892,8 @@ examples and widget options.
   binding tests check copied-data lifetime, validation and meter keyboard input.
   Charts page content is pixel-identical to pinned CUI at scale 1, in light/dark
   software/OpenGL captures at 1240x2200 and 600x2800. Comparisons exclude the
-  differing navigation chrome. Large unrepresentable automatic ranges are
-  guarded as [CUI-019](future/cui-upstream-bugs.md#cui-019).
+  differing navigation chrome. Values beyond ±1e38 are rejected as
+  [CUI-178](future/cui-upstream-bugs.md#cui-178).
 - [x] <a id="cui_heatmap"></a>[Heatmap](ui/gui/more-charts/heatmap.md) (`cui_heatmap`), calendar heatmap (`cui_calendar_heatmap`),
   treemap (`cui_treemap`), radar (`cui_radar_chart`), funnel (`cui_funnel`),
   split bar (`cui_split_bar`) and waffle (`cui_waffle`):
@@ -1001,6 +1014,13 @@ See the [Planning gallery comparison](future/cui-compare/README.md#planning-evid
 for layout and input checks against the original page. Read-only week events
 and Gantt tasks support activation. [Planning API][fpas-files-planning]
 
+- [ ] <a id="cui_board"></a>[Board](ui/gui/canvas-and-bars/board.md) (`cui_board_begin`,
+  `cui_board_item`, `cui_board_link`, `cui_board_selected`, `cui_board_item_deleted`,
+  `cui_board_link_removed`, `cui_board_label_changed`, `cui_board_link_created`,
+  `cui_board_link_dropped`, `cui_board_activated` and `cui_board_menu`): `Boards.Board`. Canvas shows the original trip board with
+  editable titles and labels, the packing list, the context menu, Start over and
+  the zoom rail. Builds and a smoke capture cover the widget; binding tests,
+  gallery captures and the CUI comparison are open. TUI: graphical profile required.
 - [x] <a id="cui_node_editor_begin"></a>[Node editor with pins, links, and node content](ui/gui/canvas-and-bars/node-editor.md) (`cui_node_editor_begin`,
   `cui_node_begin`, `cui_node_input`, `cui_node_output`,
   `cui_node_content_begin`, `cui_node_link`): Canvas and bars uses the original

@@ -66,6 +66,7 @@ uses Fpas.Ui.Widgets.Containers.Grids as Grids;
 uses Fpas.Ui.Widgets.Conversation.ChatMessages as ChatMessages;
 uses Fpas.Ui.Widgets.Conversation.Comments as Comments;
 uses Fpas.Ui.Widgets.Conversation.Presences as Presences;
+uses Fpas.Ui.Widgets.Desktop.TitleBars as TitleBars;
 uses Fpas.Ui.Widgets.Developer.CodeBlocks as CodeBlocks;
 uses Fpas.Ui.Widgets.Developer.JsonViews as JsonViews;
 uses Fpas.Ui.Widgets.Developer.Terminal as T;
@@ -638,8 +639,12 @@ begin
     when E.Element.JsonView(
       const Id: string,
       const Json: string,
-      const Settings: JsonViews.Options
-    ): (E.Element of TParent).JsonView(Scopes.Id(Scope, Id), Json, Settings);
+      const Settings: JsonViews.Options,
+      const OnSelect: Sys.Func of (JsonViews.Selection, TChild)?
+    ): (E.Element of TParent).JsonView(
+      Scopes.Id(Scope, Id), Json, Settings,
+      M.Callback of (JsonViews.Selection, TChild, TParent)(OnSelect, Messages)
+    );
     when E.Element.Readout(
       const Id: string,
       const Label: string,
@@ -805,7 +810,7 @@ begin
       _,
       _,
       _
-    ): Canvas.Map of (TChild, TParent)(
+    ), E.Element.Board(_, _, _, _, _, _, _): Canvas.Map of (TChild, TParent)(
       Value,
       Messages,
       Scope,
@@ -1450,14 +1455,16 @@ begin
       const Open: bool,
       const Commands: array of Palettes.Command of TChild,
       const Change: function(bool): TChild,
-      const Shortcut: bool
+      const Shortcut: bool,
+      const OnQuery: Sys.Func of (string, TChild)?
     ): (E.Element of TParent).CommandPalette(
       Scopes.Id(Scope, Id),
       Transform of (TChild, TParent)(Base, Messages, Scope),
       Open,
       MapCommands(Commands),
       function(Value: bool): TParent => Messages(Change(Value)),
-      Shortcut
+      Shortcut,
+      M.Callback of (string, TChild, TParent)(OnQuery, Messages)
     );
     when E.Element.MenuBar(_, _, _), E.Element.StatusBar(_, _, _), E.Element.DocumentTabs(
       _,
@@ -1486,6 +1493,9 @@ begin
       const Settings: Grids.Options,
       const Nodes: array of E.Element of TChild
     ): (E.Element of TParent).Grid(Scopes.Grid(Scope, Settings), Children(Nodes));
+    when E.Element.TitleBar(
+      const Id: string, const Nodes: array of E.Element of TChild, const Settings: TitleBars.Options
+    ): (E.Element of TParent).TitleBar(Scopes.Id(Scope, Id), Children(Nodes), Settings);
     when E.Element.Card(
       const Id: string, const Nodes: array of E.Element of TChild, const Settings: Cards.Options,
       const Activate: (Sys.Func of TChild)?

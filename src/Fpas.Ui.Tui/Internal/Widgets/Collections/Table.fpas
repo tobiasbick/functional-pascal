@@ -226,7 +226,11 @@ begin
           const Order: T.Sort? := Value.Order;
           const Next: T.Sort := new T.Sort(
             Index,
-            Order <> null and Order.Column = Index and not Order.Descending
+            if Order <> null and Order.Column = Index then
+              not Order.Descending
+            else
+              Col.DescendingFirst
+            end if
           );
           Register(
             new Scene.Control of TMsg(

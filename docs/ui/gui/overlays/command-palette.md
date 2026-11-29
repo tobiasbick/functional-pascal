@@ -38,10 +38,17 @@ end unit;
 | `Group` | Heading for consecutive commands in the unfiltered list. A blank string displays an empty heading. |
 | `Shortcut` | Display-only keycap hint. Supply space-separated keys such as `Ctrl J`. |
 | `UseShortcut` | true. Enables the native primary-modifier+K shortcut when no editor owns keyboard input. |
+| `OnQueryChange` | Null. GUI only. Maps the search text to a message whenever it changes, including the empty text of a new opening. |
 
 ## Interaction
 
 Type to filter commands by title, use Up or Down to move the highlight and press Enter to select. Escape or a backdrop click dismisses the palette. Each opening starts with an empty search. Selection sends both a close proposal and the command message. The application owns visibility. The host restores focus after dismissal.
+
+Use `OnQueryChange` to offer a command made from the typed text, such as
+Open for a pasted link. Store the text in the model and put that command
+first in `Commands`: among equally good matches the palette keeps array
+order. The search field holds 1,023 bytes. The `palette-query` snapshot
+reports the text as its `Value`.
 
 The GUI shortcut can open a palette above an active modal in its base view.
 The palette owns input until it closes. An active modal that covers the palette
@@ -57,6 +64,7 @@ keeps input ownership.
 ## Source files
 
 - [Native palette option test](../../../../tests/Fpas.Ui.Gui.Cui.Tests/Overlays/CuiPaletteTests.cs)
+- [Search text test](../../../../tests/Fpas.Ui.Gui.Cui.Tests/Overlays/CuiPaletteQueryTests.cs)
 - `src/Fpas.Ui.Gui/Internal/Widgets/Overlays/`
   - [CommandPalette.fpas](../../../../src/Fpas.Ui.Gui/Internal/Widgets/Overlays/CommandPalette.fpas)
 - `src/Fpas.Ui.Gui.Cui/Interop/Overlays/`

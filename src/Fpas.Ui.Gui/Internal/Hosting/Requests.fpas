@@ -38,6 +38,8 @@ public type State of TMsg = record
   public Frames: Generic.Queue of float;
   // Native scroll targets for the next host-owned view.
   public ScrollTargets: Generic.Dictionary of (string, float);
+  // Table rows to reveal in the next host-owned view, by table ID.
+  public RowReveals: Generic.Dictionary of (string, string);
   // Whether a native close is awaiting the application's decision.
   public ClosePending: Cells.StrongBox of bool := new Cells.StrongBox of bool(false);
 end record;
@@ -125,6 +127,12 @@ begin
       end if;
 
       Services.ScrollTargets[Target.Id] := Target.Offset;
+    when is Scrolls.RowRequest of TMsg as Row:
+      if Row.TableId = '' or Row.RowId = '' then
+        raise new Sys.ArgumentException('A table ID and a row ID are required.', 'TableId');
+      end if;
+
+      Services.RowReveals[Row.TableId] := Row.RowId;
     when is Windows.MoveRequest of TMsg as Move:
       Window.MoveTo(Move.X, Move.Y);
     when is Windows.PlacementRequest of TMsg as Placement:

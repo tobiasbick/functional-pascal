@@ -13,7 +13,7 @@ internal static partial class NativeMethods
         [MarshalUsing(typeof(Utf8StringMarshaller), ElementIndirectionDepth = 1)] string[] titles,
         int* kinds, float* widths, int* alignments, int* sortable, int count, int heightKind,
         float height, int striped, int compact, int selectable, int enabled, ref int sort,
-        ref int descending, int focusHeader, int* headers);
+        ref int descending, int focusHeader, int* headers, string? revealRow);
 
     [LibraryImport(Library, EntryPoint = "fpas_cui_table_row", StringMarshalling = StringMarshalling.Utf8)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

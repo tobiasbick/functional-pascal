@@ -9,6 +9,7 @@ These widgets require the GUI host.
 | [Toolbar](toolbar.md) | Group actions, modes and cycling choices. |
 | [Format bar](format-bar.md) | Apply text styles and actions to a selection. |
 | [Node editor](node-editor.md) | Edit a graph of connected nodes and pins. |
+| [Board](board.md) | Place ideas freely on a canvas and join them with lines. |
 | [Canvas controls](canvas-controls.md) | Add a zoom rail with fit and toggles. |
 | [Live cursors](live-cursors.md) | Overlay collaborators' positions on a canvas. |
 | [Presence pill](presence-pill.md) | Show who is present and who is speaking. |

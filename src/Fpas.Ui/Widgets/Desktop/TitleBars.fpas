@@ -1,0 +1,41 @@
+// [Documentation](../../../../docs/ui/gui/app-chrome/title-bar.md)
+
+unit Fpas.Ui.Widgets.Desktop.TitleBars;
+
+uses Fpas.Ui.Elements as E;
+
+// Presentation of an app-drawn title bar.
+public type Options = record
+  // CUI glyph before the title, in the accent color. Empty omits it.
+  public Icon: string := '';
+  // The app's or the document's name. Empty omits it.
+  public Title: string := '';
+  // Whether to draw the hairline under the bar.
+  public Border: bool := true;
+  // Whether this segment shows the window buttons. Turn it off for a segment over a sidebar.
+  public WindowButtons: bool := true;
+end record;
+
+// Builds the top row of a window, with the app's controls beside the window buttons.
+//
+// Open the window with `Desktop.Options.CustomTitleBar` to replace the Windows caption.
+// Elsewhere the system keeps its title bar and this draws the same bar without window buttons.
+// ## Type parameters
+// - `TMsg`: Application message type.
+// ## Parameters
+// - `Id`: Stable bar identity; each segment of one view has its own.
+// - `Children`: Controls after the title, laid out in a row. Use small controls.
+// - `Settings`: Optional icon, title, border and window buttons.
+// ## Returns
+// A graphical element.
+public function TitleBar of TMsg(
+  Id: string;
+  Children: array of E.Element of TMsg;
+  Settings: Options? := null
+): E.Element of TMsg;
+requires Id <> '';
+begin
+  return (E.Element of TMsg).TitleBar(Id, Children, Settings ?? new Options());
+end function;
+
+end unit;

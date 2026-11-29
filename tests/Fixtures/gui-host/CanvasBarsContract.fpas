@@ -214,7 +214,15 @@ begin
       A.Control(Session, 'canvas-result').Text = 'Final result',
       'The result card is missing.'
     );
-    const File: Cui.CuiRectangle := A.Control(Session, 'canvas-file-3').Bounds;
+    var File: Cui.CuiRectangle := A.Control(Session, 'canvas-file-3').Bounds;
+    if File.Y + File.Height > 1600.0F then
+      // The board section pushes the file list below the window; scroll it into view.
+      Offset := File.Y - 800.0F;
+      A.Check(Session.Step(), 'The canvas gallery closed while scrolling to the files.');
+      A.Check(Session.Step(), 'The canvas gallery closed after scrolling to the files.');
+      File := A.Control(Session, 'canvas-file-3').Bounds;
+    end if;
+
     X := File.X + File.Width / 2.0F;
     Y := File.Y + File.Height / 2.0F;
     A.Check(Session.Step(), 'The canvas gallery closed after moving to a file.');

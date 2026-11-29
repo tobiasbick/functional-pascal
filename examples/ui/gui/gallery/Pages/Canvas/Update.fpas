@@ -4,13 +4,16 @@ unit GuiGallery.Pages.Canvas.Update;
 
 uses Fpas.Ui.Gui.FileDialogs as Files;
 uses Fpas.Ui.Mvu.Application as Mvu;
+uses Fpas.Ui.Widgets.Canvas.Boards as Boards;
 uses Fpas.Ui.Widgets.Canvas.CanvasControls as C;
 uses Fpas.Ui.Widgets.Canvas.FormatBars as F;
 uses Fpas.Ui.Widgets.Canvas.SelectionBars as B;
 uses Fpas.Ui.Widgets.Desktop.Toolbars as T;
 uses Fpas.Ui.Widgets.Editors.NodeEditors as N;
 
+uses GuiGallery.Pages.Canvas.Ideas as Trip;
 uses GuiGallery.Pages.Canvas.State as M;
+uses GuiGallery.Pages.Canvas.TripBoard as Board;
 
 function Tools(Model: M.Model; Value: T.Event): M.Model;
 begin
@@ -93,6 +96,13 @@ begin
   end with;
 end function;
 
+function Packing(Packed: array of bool; Index: int; Value: bool): array of bool;
+begin
+  const Next: array of bool := cast Packed.Clone() as array of bool;
+  Next[Index] := Value;
+  return Next;
+end function;
+
 function Next(Model: M.Model; Message: M.Msg): M.Model;
 begin
   return case Message of
@@ -120,6 +130,23 @@ begin
       Avatar := Path;
     end with;
     when M.Msg.ChooseAvatar, M.Msg.Preview: Model;
+    when M.Msg.Board(const Value: Boards.Event): Board.Apply(Model, Value);
+    when M.Msg.BoardRail(const Value: C.Event): Model with
+      BoardView := Value.Viewport;
+    end with;
+    when M.Msg.Retitle(const Id: int, const Title: string): Board.Retitle(Model, Id, Title);
+    when M.Msg.Pack(const Index: int, const Value: bool): Model with
+      Packed := Packing(Model.Packed, Index, Value);
+    end with;
+    when M.Msg.DeleteIdea(const Id: int): Board.DeleteIdea(Model, Id);
+    when M.Msg.DeleteLine(const Id: int): Board.DeleteLine(Model, Id);
+    when M.Msg.NewIdea(const X: float, const Y: float): Board.NewIdea(Model, X, Y);
+    when M.Msg.StartOver: Model with
+      Ideas := Trip.StartIdeas();
+      Lines := Trip.StartLines();
+      NextLine := 5;
+      Packed := [true, false, false];
+    end with;
   end case;
 end function;
 

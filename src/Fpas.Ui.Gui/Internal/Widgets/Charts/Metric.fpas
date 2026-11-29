@@ -5,6 +5,7 @@ unit Fpas.Ui.Gui.Internal.Widgets.Charts.Metric;
 uses Fpas.Ui.Gui.Application as App;
 uses Fpas.Ui.Gui.Cui as Cui;
 uses Fpas.Ui.Gui.Internal.Core.Context as C;
+uses Fpas.Ui.Gui.Internal.Data.ChartData as Colors;
 uses Fpas.Ui.Gui.Internal.Layout.Sizing as Size;
 uses Fpas.Ui.Widgets.Charts.Metrics as M;
 
@@ -28,7 +29,7 @@ begin
   const Width: Size.NativeExtent := Size.Extent(Settings.Width);
   Frame.Window.Metric(
     Label, Reading, Settings.Delta, Settings.DeltaLabel, Settings.Spark, Settings.Icon,
-    Width.Kind, Width.Value, Settings.LowerIsBetter
+    Width.Kind, Width.Value, Settings.LowerIsBetter, Colors.Color(Settings.Color)
   );
   C.Track of TMsg(
     Frame,

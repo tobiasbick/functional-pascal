@@ -28,7 +28,7 @@ public sealed partial class CuiWindow
         foreach (var binding in Bindings)
         {
             Utf8.Validate(binding.Action, nameof(Bindings));
-            if (binding.Modifiers is < 0 or > 15 || binding.Key is < 0 or >= 68 || binding.Category < 0)
+            if (binding.Modifiers is < 0 or > 15 || binding.Key is < 0 or >= 74 || binding.Category < 0)
                 throw new ArgumentOutOfRangeException(nameof(Bindings));
         }
         using var memory = new ChartMemory();

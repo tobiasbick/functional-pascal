@@ -98,7 +98,7 @@ static int fpas_draw_text_editor(cui_ctx *ui, const char *id, char *value, size_
         if (multiline) {
             const float width = cui__prev_rect(ui, area_key).w;
             paint->line_count = cui__edit_lines(ui, paint->font, paint->size, paint->buf,
-                paint->len, width > 0 ? width : 200, &paint->lines);
+                paint->len, width > 0 ? width : 200, paint->password, &paint->lines);
             paint->scroll_y = edit->scroll_y = 0;
         }
     }

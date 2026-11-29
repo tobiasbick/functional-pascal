@@ -134,7 +134,6 @@ public sealed class CuiVisualizationTests
         Assert.Throws<ArgumentOutOfRangeException>(() => window.Heatmap("bad", [1, 2], 2, 2, new()));
         Assert.Throws<ArgumentException>(() => window.Heatmap("bad", [1, 2], 1, 2, new(["A", "B"])));
         Assert.Throws<ArgumentOutOfRangeException>(() => window.Heatmap("bad", [float.NaN], 1, 1, new()));
-        Assert.Throws<ArgumentOutOfRangeException>(() => window.Heatmap("bad", [1e10f, 1e10f], 1, 2, new()));
         Assert.Throws<ArgumentOutOfRangeException>(() => window.CalendarHeatmap("bad", DateOnly.MaxValue, [1, 2], new()));
         Assert.Throws<ArgumentOutOfRangeException>(() => window.Treemap("bad", [new("A", -1)], new()));
         Assert.Throws<ArgumentOutOfRangeException>(() => window.Treemap("bad", [new("A", 1)], new(), 1));
@@ -144,6 +143,7 @@ public sealed class CuiVisualizationTests
         Assert.Throws<ArgumentOutOfRangeException>(() => window.SplitBar("bad", [new("A", 1)], new(Height: -1)));
         Assert.Throws<ArgumentOutOfRangeException>(() => window.Waffle("bad", [new("A", 1)], new(Columns: 61)));
         window.Heatmap("heat", [], 0, 0, new());
+        window.Heatmap("flat-heat", [1e10f, 1e10f], 1, 2, new());
         window.CalendarHeatmap("calendar", new(2026, 1, 5), [], new());
         window.Treemap("tree", [], new(Height: 30));
         window.Funnel("funnel", [], new());

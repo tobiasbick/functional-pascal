@@ -1,0 +1,55 @@
+// [Documentation](../../../../../docs/ui/gui/app-chrome/title-bar.md)
+
+unit Fpas.Ui.Gui.Internal.Widgets.Desktop.TitleBar;
+
+uses Fpas.Ui.Elements as E;
+uses Fpas.Ui.Gui.Application as App;
+uses Fpas.Ui.Gui.Cui as Cui;
+uses Fpas.Ui.Gui.Internal.Core.Context as C;
+uses Fpas.Ui.Layout as L;
+uses Fpas.Ui.Widgets.Desktop.TitleBars as T;
+
+// Draws CUI's title bar and presents its controls in a row.
+// ## Type parameters
+// - `TMsg`: Application message type.
+// ## Parameters
+// - `Frame`: Current presentation context.
+// - `Id`: Stable bar identity.
+// - `Children`: The app's controls.
+// - `Settings`: Icon, title, border and window buttons.
+// - `Visit`: Presents one child in the layout.
+public procedure Draw of TMsg(
+  Frame: C.State of TMsg;
+  Id: string;
+  Children: array of E.Element of TMsg;
+  Settings: T.Options;
+  Visit: procedure(E.Element of TMsg, C.State of TMsg, bool, L.Alignment)
+);
+begin
+  Frame.Window.BeginTitleBar(
+    C.Token('title-bar', Id),
+    if Settings.Icon = '' then
+      null
+    else
+      Settings.Icon
+    end if,
+    if Settings.Title = '' then
+      null
+    else
+      Settings.Title
+    end if,
+    Settings.Border,
+    Settings.WindowButtons
+  );
+  for Child: E.Element of TMsg in Children do
+    Visit(Child, Frame, true, L.Alignment.Center);
+  end for;
+
+  Frame.Window.EndTitleBar();
+  C.Track of TMsg(
+    Frame,
+    new App.Control(Id, Settings.Title, 'title-bar', new Cui.CuiRectangle(), false)
+  );
+end procedure;
+
+end unit;

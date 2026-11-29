@@ -276,6 +276,8 @@
   <data name="Heading.TimeHistogram" xml:space="preserve"><value>Time histogram</value></data>
   <data name="Heading.TimeHistogramHint" xml:space="preserve"><value>Drag to select a range; click to clear it.</value></data>
   <data name="Heading.TimelineEditor" xml:space="preserve"><value>Timeline editor</value></data>
+  <data name="Heading.TitleBar" xml:space="preserve"><value>Title bar</value></data>
+  <data name="Heading.TitleBarHint" xml:space="preserve"><value>The top row of a window, with a segment over the sidebar.</value></data>
   <data name="Heading.Toasts" xml:space="preserve"><value>Toasts</value></data>
   <data name="Heading.ToastsHint" xml:space="preserve"><value>They stack, expand on hover and pause while you read.</value></data>
   <data name="Heading.ToggleGroup" xml:space="preserve"><value>Toggle group</value></data>
@@ -511,6 +513,10 @@
   <data name="Text.TextFields" xml:space="preserve"><value>Text fields</value></data>
   <data name="Text.ThemeDark" xml:space="preserve"><value>Dark</value></data>
   <data name="Text.ThemeLight" xml:space="preserve"><value>Light</value></data>
+  <data name="Text.TitleBarBody" xml:space="preserve"><value>With CustomTitleBar on Windows, the bar moves the window, a double click maximizes it and the window buttons follow the last control.</value></data>
+  <data name="Text.TitleBarMore" xml:space="preserve"><value>More</value></data>
+  <data name="Text.TitleBarSearch" xml:space="preserve"><value>Search</value></data>
+  <data name="Text.TitleBarShare" xml:space="preserve"><value>Share</value></data>
   <data name="Text.TwoFactorEnabled" xml:space="preserve"><value>Two-factor authentication is on</value></data>
   <data name="Text.UnitedStates" xml:space="preserve"><value>United States</value></data>
   <data name="Text.UploadingAssets" xml:space="preserve"><value>Uploading assets</value></data>

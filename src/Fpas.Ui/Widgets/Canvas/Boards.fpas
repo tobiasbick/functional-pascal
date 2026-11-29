@@ -111,6 +111,16 @@ public type Link = record
   public Color: Charts.Color := Charts.Color.Automatic;
   // Line tone. Neutral uses the theme's strong border color.
   public Tone: S.Tone := S.Tone.Neutral;
+  // Maximum length of an editable label in UTF-8 bytes, from one through 255.
+  public MaxLabelUtf8Bytes: int := 255;
+end record;
+
+// The selection reported by the native board.
+public type Selection = record
+  // Selected item IDs in drawing order.
+  public SelectedItems: array of int := [];
+  // Selected line ID, or null when no line is selected.
+  public SelectedLink: int? := null;
 end record;
 
 // What an open context menu is for.
@@ -149,6 +159,8 @@ public type Options = record
   public Connect: bool := true;
   // Whether the board accepts input.
   public Enabled: bool := true;
+  // Last reported selection. Supply an empty selection to start observing changes.
+  public ObservedSelection: Selection? := null;
 end record;
 
 // Changes proposed by the board.
@@ -169,6 +181,8 @@ public type Event = variant
   Drop(From: int; X: float; Y: float);
   // An item was double-clicked or given Enter, or the empty canvas double-clicked with Id minus one.
   Activate(Id: int; X: float; Y: float);
+  // The native item or line selection changed.
+  SelectionChanged(Value: Selection);
 end variant;
 
 // Builds a board: boxes placed freely on a canvas, joined by lines.

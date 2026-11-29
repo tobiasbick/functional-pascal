@@ -3,6 +3,13 @@
 An app can draw the top row of its window itself, with a search field or
 other controls beside the window buttons. Available in **GUI**.
 
+The gallery shows a segment over a sidebar and a main segment with three
+tools. The gallery keeps the system frame, so its bars have no window buttons.
+The [title bar example](../../../../examples/ui/gui/title-bar/README.md) opens
+a window with `CustomTitleBar`.
+
+![Title bar with a sidebar segment in the FPAS gallery](images/title-bar.png)
+
 ## Example
 
 ```pascal
@@ -64,15 +71,25 @@ up to four segments in a view.
 
 The `title-bar` snapshot reports the title as its label.
 
+## Verification
+
+The gallery test checks both segments and their tools at 1100 and 550 logical units.
+The Windows desktop check covers dragging from both segments and resizing at the top edge.
+It also checks the window shadow and the snap layouts menu over the maximize button.
+
 ## See also
 
 - [CUI widget inventory](../../../cui-widget-inventory.md#cui_title_bar)
 - [Widget API and types](../../../../src/Fpas.Ui/Widgets/Desktop/TitleBars.fpas)
+- [Gallery example](../../../../examples/ui/gui/gallery/Pages/Desktop/TitleBar.fpas)
+- [Title bar example](../../../../examples/ui/gui/title-bar/main.fpas)
 - [Window state and placement](window.md)
 - [Chapter index](README.md)
 
 ## Source files
 
+- `examples/ui/gui/gallery/Pages/Desktop/`
+  - [TitleBar.fpas](../../../../examples/ui/gui/gallery/Pages/Desktop/TitleBar.fpas)
 - `src/Fpas.Ui.Gui/Internal/Widgets/Desktop/`
   - [TitleBar.fpas](../../../../src/Fpas.Ui.Gui/Internal/Widgets/Desktop/TitleBar.fpas)
 - `src/Fpas.Ui.Gui.Cui/Interop/Desktop/`
@@ -82,3 +99,6 @@ The `title-bar` snapshot reports the title as its label.
 - `src/Fpas.Ui.Gui.Cui/native/widgets/desktop/`
   - [title_bar.c](../../../../src/Fpas.Ui.Gui.Cui/native/widgets/desktop/title_bar.c)
   - [title_bar.h](../../../../src/Fpas.Ui.Gui.Cui/native/widgets/desktop/title_bar.h)
+- `tests/Fpas.Ui.Gui.Cui.Tests/Windowing/`
+  - [CuiTitleBarFrameTests.cs](../../../../tests/Fpas.Ui.Gui.Cui.Tests/Windowing/CuiTitleBarFrameTests.cs)
+- [Title bar gallery test](../../../../tests/Fixtures/gui-host/TitleBarContract.fpas)

@@ -2,7 +2,8 @@
 
 The gallery places menus, tools, tabs and a status bar around an editor.
 A second example shows dockable panes and a third shows a two-pane split.
-A fourth changes and reads the window's state and placement.
+A fourth changes and reads the window's state and placement. A fifth draws
+a title bar with a segment over a sidebar.
 These widgets and commands require the GUI host.
 
 | Widget | When to use it |

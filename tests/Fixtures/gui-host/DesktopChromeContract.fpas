@@ -15,6 +15,17 @@ uses GuiGallery.App.Update as Update;
 uses GuiGallery.App.View as Gallery;
 uses GuiGallery.Pages.Desktop.State as Desktop;
 
+function HasSceneTree(Session: Gui.Session of State.Msg): bool;
+begin
+  for Control: Gui.Control in Session.Snapshot().Controls do
+    if Control.Id = 'harbor' and Control.Role = 'tree-node' then
+      return true;
+    end if;
+  end for;
+
+  return false;
+end function;
+
 procedure Run(Renderer: Cui.CuiRenderer; Root: string; Width: int; Page: State.Page);
   procedure Inject();
   begin
@@ -132,7 +143,7 @@ begin
 
   const Dock: Cui.CuiRectangle := A.Control(Session, 'workspace/Scene tree').Bounds;
   A.Check(
-    Dock.Width > 0.0F and A.HasText(Session, 'Perspective'),
+    Dock.Width > 0.0F and HasSceneTree(Session) and A.HasText(Session, 'Perspective'),
     'The docking reference presents its active panels.'
   );
   X := Dock.X + Dock.Width - 14.0F;
@@ -143,11 +154,11 @@ begin
   Button := -1;
   Draw(Session);
   A.Check((Last.Closed and 1) <> 0, 'Closing the native scene tab updates the model.');
-  A.Check(not A.HasText(Session, 'harbor_town'), 'A closed scene-panel does not build its body.');
+  A.Check(not HasSceneTree(Session), 'A closed scene panel does not present its tree.');
   A.Send(Session, State.Msg.Desktop(Desktop.Msg.DockTool(new Toolbar.Event(5, 0))));
   Draw(Session);
   A.Check(
-    A.Control(Session, 'workspace/Scene tree').Bounds.Width > 0.0F,
+    A.Control(Session, 'workspace/Scene tree').Bounds.Width > 0.0F and HasSceneTree(Session),
     'Reset restores the scene panel.'
   );
 

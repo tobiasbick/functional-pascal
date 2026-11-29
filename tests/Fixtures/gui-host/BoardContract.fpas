@@ -1,0 +1,357 @@
+// [Documentation](../../../docs/ui/gui/canvas-and-bars/board.md)
+
+unit GalleryBoardContract;
+
+uses Fpas.Ui.Elements as E;
+uses Fpas.Ui.Gui.Application as Gui;
+uses Fpas.Ui.Gui.Cui as Cui;
+uses Fpas.Ui.Gui.Internal.Hosting.Session as Host;
+uses Fpas.Ui.Layout as L;
+uses Fpas.Ui.Mvu.Application as Mvu;
+uses Fpas.Ui.Widgets.Canvas.Boards as Boards;
+uses Fpas.Ui.Widgets.Editors.NodeEditors as Nodes;
+uses Fpas.Ui.Widgets.Inputs.ShortcutRecorders as Keys;
+uses Fpas.Ui.Widgets.Overlays.Menus as Menus;
+
+uses GalleryHostAssertions as A;
+uses GuiGallery.App.State as App;
+uses GuiGallery.App.Update as Update;
+uses GuiGallery.App.View as Gallery;
+uses GuiGallery.Pages.Canvas.State as Canvas;
+uses GuiGallery.Pages.Canvas.Update as CanvasUpdate;
+
+type Input = record
+  public X: float := -1.0F;
+  public Y: float := -1.0F;
+  public Left: bool := false;
+  public Right: bool := false;
+  public Key: Keys.Key := cast 0 as Keys.Key;
+  public Modifiers: int := 0;
+  public Text: string := '';
+  public Wheel: float := 0.0F;
+end record;
+
+function Inject(Window: Cui.CuiWindow; State: Input): Input;
+begin
+  Window.MovePointer(State.X, State.Y);
+  Window.SetLeftButton(State.Left);
+  Window.SetRightButton(State.Right);
+  Window.SetKey(0, false);
+  if cast State.Key as int <> 0 then
+    Window.SetKey(cast State.Key as int, true, State.Modifiers);
+    Window.SetKey(cast State.Key as int, false, State.Modifiers);
+  end if;
+
+  if State.Text <> '' then
+    Window.InputText(State.Text);
+  end if;
+
+  if State.Wheel <> 0.0F then
+    Window.Wheel(State.Wheel);
+  end if;
+
+  return State with
+    Key := cast 0 as Keys.Key;
+    Modifiers := 0;
+    Text := '';
+    Wheel := 0.0F;
+  end with;
+end function;
+
+procedure Selection(Renderer: Cui.CuiRenderer);
+  function Reduce(
+    Current: Boards.Selection;
+    Message: Boards.Event
+  ): Mvu.Transition of (Boards.Selection, Boards.Event);
+  begin
+    case Message of
+      when Boards.Event.SelectionChanged(const Value: Boards.Selection):
+        Observed := Value;
+        Updates := Updates + 1;
+        return new Mvu.Transition of (Boards.Selection, Boards.Event)(Value, []);
+      else
+        return new Mvu.Transition of (Boards.Selection, Boards.Event)(Current, []);
+    end case;
+  end function;
+  function View(Current: Boards.Selection; _Size: L.Viewport): E.Element of Boards.Event;
+  begin
+    return Boards.Board of Boards.Event(
+      'selection-board', new Nodes.View(),
+      [
+        new Boards.Item of Boards.Event(
+          1, new Boards.Rect(40.0F, 40.0F, 100.0F, 60.0F), [E.Text of Boards.Event('One')]
+        ),
+        new Boards.Item of Boards.Event(
+          2, new Boards.Rect(390.0F, 40.0F, 100.0F, 60.0F), [E.Text of Boards.Event('Two')]
+        )
+      ],
+      [new Boards.Link(7, 1, 2, Path := Boards.Path.Straight)],
+      function(Value: Boards.Event): Boards.Event => Value,
+      new Boards.Options(ObservedSelection := Current)
+    );
+  end function;
+  procedure Frames(Driver: Gui.Session of Boards.Event; Count: int);
+  begin
+    for Index: int := 1 to Count do
+      discard Window.TryWake();
+      A.Check(Driver.Step(), 'The board selection session closed.');
+    end for;
+  end procedure;
+  procedure Click(Driver: Gui.Session of Boards.Event; X: float; Y: float);
+  begin
+    Mouse := Mouse with
+      X := X;
+      Y := Y;
+    end with;
+    Frames(Driver, 2);
+    Mouse := Mouse with
+      Left := true;
+    end with;
+    Frames(Driver, 1);
+    Mouse := Mouse with
+      Left := false;
+    end with;
+    Frames(Driver, 4);
+  end procedure;
+begin
+  var Observed: Boards.Selection := new Boards.Selection();
+  var Updates: int := 0;
+  var Mouse: Input := new Input();
+  const Window: Cui.CuiWindow := new Cui.CuiWindow('Board selection', 640, 530, Renderer, true);
+  Window.SetReducedMotion(true);
+  using const Session: Gui.Session of Boards.Event := Host.Start of (Boards.Selection, Boards.Event)(
+    Observed, Reduce, View, Window, 16, procedure() begin
+      Mouse := Inject(Window, Mouse);
+    end procedure
+  );
+  Frames(Session, 4);
+  A.Check(Updates = 0, 'An empty board selection must not send a duplicate.');
+  var Bounds: Cui.CuiRectangle := new Cui.CuiRectangle();
+  for Control: Gui.Control in Session.Snapshot().Controls do
+    if Control.Id = 'selection-board' then
+      Bounds := Control.Bounds;
+    end if;
+  end for;
+
+  A.Check(Bounds.Width > 490.0F, 'The selection board must expose its bounds.');
+  Click(Session, Bounds.X + 70.0F, Bounds.Y + 65.0F);
+  A.Check(
+    Observed.SelectedItems.Length = 1 and Observed.SelectedItems[0] = 1
+    and Observed.SelectedLink = null and Updates = 1,
+    'Clicking a card must report its ID once.'
+  );
+  Mouse := Mouse with
+    Key := Keys.Key.A;
+    Modifiers := 2;
+  end with;
+  Frames(Session, 4);
+  A.Check(
+    Observed.SelectedItems.Length = 2 and Observed.SelectedItems[0] = 1
+    and Observed.SelectedItems[1] = 2 and Updates = 2,
+    'Ctrl+A must report both IDs in drawing order.'
+  );
+  Click(Session, Bounds.X + 250.0F, Bounds.Y + 70.0F);
+  A.Check(
+    Observed.SelectedItems.Length = 0 and Observed.SelectedLink = 7 and Updates = 3,
+    'Clicking a line must replace the card selection.'
+  );
+  Mouse := Mouse with
+    Key := Keys.Key.Escape;
+  end with;
+  Frames(Session, 4);
+  A.Check(
+    Observed.SelectedItems.Length = 0 and Observed.SelectedLink = null and Updates = 4,
+    'Escape must report the cleared selection once.'
+  );
+end procedure;
+
+procedure Trip(Renderer: Cui.CuiRenderer; Capture: string);
+  function Reduce(Current: App.Model; Message: App.Msg): Mvu.Transition of (App.Model, App.Msg);
+  begin
+    const Next: Mvu.Transition of (App.Model, App.Msg) := Update.Update(Current, Message);
+    Observed := Next.Model;
+    return Next;
+  end function;
+  procedure Frames(Driver: Gui.Session of App.Msg; Count: int);
+  begin
+    for Index: int := 1 to Count do
+      discard Window.TryWake();
+      A.Check(Driver.Step(), 'The trip board session closed.');
+    end for;
+  end procedure;
+  procedure ClickAt(Driver: Gui.Session of App.Msg; X: float; Y: float);
+  begin
+    Mouse := Mouse with
+      X := X;
+      Y := Y;
+    end with;
+    Frames(Driver, 2);
+    Mouse := Mouse with
+      Left := true;
+    end with;
+    Frames(Driver, 1);
+    Mouse := Mouse with
+      Left := false;
+    end with;
+    Frames(Driver, 3);
+  end procedure;
+  procedure Click(Driver: Gui.Session of App.Msg; Id: string);
+  begin
+    const Rect: Cui.CuiRectangle := A.Control(Driver, Id).Bounds;
+    ClickAt(Driver, Rect.X + Rect.Width / 2.0F, Rect.Y + Rect.Height / 2.0F);
+  end procedure;
+  procedure Drag(Driver: Gui.Session of App.Msg; X: float; Y: float; ToX: float; ToY: float);
+  begin
+    Mouse := Mouse with
+      X := X;
+      Y := Y;
+    end with;
+    Frames(Driver, 2);
+    Mouse := Mouse with
+      Left := true;
+    end with;
+    Frames(Driver, 1);
+    for Step: int := 1 to 6 do
+      Mouse := Mouse with
+        X := X + (ToX - X) * cast Step as float / 6.0F;
+        Y := Y + (ToY - Y) * cast Step as float / 6.0F;
+      end with;
+      Frames(Driver, 1);
+    end for;
+
+    Mouse := Mouse with
+      Left := false;
+    end with;
+    Frames(Driver, 4);
+  end procedure;
+begin
+  var Observed: App.Model := new App.Model(Active := App.Page.CanvasAndBars);
+  var Mouse: Input := new Input();
+  const Window: Cui.CuiWindow := new Cui.CuiWindow('Trip board', 1240, 1500, Renderer, true);
+  Window.SetReducedMotion(true);
+  using const Session: Gui.Session of App.Msg := Host.Start of (App.Model, App.Msg)(
+    Observed, Reduce, Gallery.Build, Window, 32, procedure() begin
+      Mouse := Inject(Window, Mouse);
+    end procedure,
+    ThemeFor := Update.ThemeFor
+  );
+  Frames(Session, 20);
+  Session.CapturePng(Capture + '-board.png');
+
+  Click(Session, 'canvas-board-pack-1');
+  A.Check(Observed.Canvas.Packed[1], 'The Rain jacket checkbox must update the packing list.');
+  Click(Session, 'canvas-board-title-0');
+  Mouse := Mouse with
+    Text := 'Mountain trip';
+  end with;
+  Frames(Session, 1);
+  Mouse := Mouse with
+    Key := Keys.Key.Enter;
+  end with;
+  Frames(Session, 4);
+  A.Check(Observed.Canvas.Ideas[0].Title = 'Mountain trip', 'The title edit must reach the trip.');
+
+  const Bounds: Cui.CuiRectangle := A.Control(Session, 'board-trip').Bounds;
+  ClickAt(Session, Bounds.X + 230.0F, Bounds.Y + 117.0F);
+  Mouse := Mouse with
+    Text := 'Pick a lake';
+  end with;
+  Frames(Session, 1);
+  Mouse := Mouse with
+    Key := Keys.Key.Enter;
+  end with;
+  Frames(Session, 4);
+  A.Check(Observed.Canvas.Lines[0].Label = 'Pick a lake', 'The line label must reach the trip.');
+
+  Mouse := Mouse with
+    X := Bounds.X + 410.0F;
+    Y := Bounds.Y + 300.0F;
+  end with;
+  Frames(Session, 2);
+  Mouse := Mouse with
+    Right := true;
+  end with;
+  Frames(Session, 1);
+  Mouse := Mouse with
+    Right := false;
+  end with;
+  Frames(Session, 3);
+  const MenuId: string := 'board-trip/menu';
+  A.Check(
+    A.Control(Session, Menus.ItemId(MenuId, 'new-idea')).Text = 'New idea here',
+    'The empty board area must open the New idea action.'
+  );
+  Click(Session, Menus.ItemId(MenuId, 'new-idea'));
+  A.Check(
+    Observed.Canvas.Ideas.Length = 6 and Observed.Canvas.Ideas[5].Title = 'New idea'
+    and Observed.Canvas.Ideas[5].Bounds.X = 320.0F and Observed.Canvas.Ideas[5].Bounds.Y = 270.0F,
+    'The menu must add an idea at the clicked canvas point.'
+  );
+  Drag(Session, Bounds.X + 330.0F, Bounds.Y + 179.0F, Bounds.X + 350.0F, Bounds.Y + 189.0F);
+  A.Check(
+    Observed.Canvas.Ideas[0].Bounds.X = 270.0F and Observed.Canvas.Ideas[0].Bounds.Y = 130.0F,
+    'Dragging a card must persist its rectangle in the trip.'
+  );
+  Mouse := Mouse with
+    X := Bounds.X + 340.0F;
+    Y := Bounds.Y + 176.0F;
+  end with;
+  Frames(Session, 4);
+  Drag(Session, Bounds.X + 472.0F, Bounds.Y + 176.0F, Bounds.X + 541.0F, Bounds.Y + 312.0F);
+  A.Check(
+    Observed.Canvas.Ideas.Length = 7 and Observed.Canvas.Lines.Length = 5
+    and Observed.Canvas.Lines[4].From = 0 and Observed.Canvas.Lines[4].To = 6,
+    'Dropping a connection on the canvas must create a joined idea.'
+  );
+
+  Mouse := Mouse with
+    X := Bounds.X + 460.0F;
+    Y := Bounds.Y + 205.0F;
+  end with;
+  Frames(Session, 2);
+  Mouse := Mouse with
+    Wheel := 1.0F;
+  end with;
+  Frames(Session, 4);
+  const Zoom: float := Observed.Canvas.BoardView.Zoom;
+  A.Check(Zoom > 1.0F, 'Wheel zoom must reach the trip model.');
+  Click(Session, 'board-start-over');
+  A.Check(
+    Observed.Canvas.Ideas.Length = 5 and Observed.Canvas.Ideas[0].Title = 'Weekend trip'
+    and Observed.Canvas.Lines.Length = 4 and Observed.Canvas.Lines[0].Label = 'decide first',
+    'Start over must restore the original ideas and lines.'
+  );
+  A.Check(
+    Observed.Canvas.BoardView.Zoom = Zoom and A.Control(
+      Session,
+      'canvas-board-pack-1'
+    ).Value = 'true',
+    'Start over must keep the packing list and zoom.'
+  );
+end procedure;
+
+procedure IdeaCapacity();
+begin
+  var Model: Canvas.Model := new Canvas.Model();
+  for Count: int := 1 to 11 do
+    Model := CanvasUpdate.Update(Model, Canvas.Msg.NewIdea(0.0F, 0.0F)).Model;
+  end for;
+
+  A.Check(Model.Ideas.Length = 16, 'The trip accepts sixteen ideas before Start over.');
+  Model := CanvasUpdate.Update(Model, Canvas.Msg.DeleteIdea(15)).Model;
+  Model := CanvasUpdate.Update(Model, Canvas.Msg.NewIdea(0.0F, 0.0F)).Model;
+  A.Check(Model.Ideas.Length = 15, 'Deleting an idea must not reuse its slot before Start over.');
+end procedure;
+
+// Checks selection at the FPAS host and renders and drives the trip board.
+// ## Parameters
+// - `Renderer`: Native renderer under test.
+// - `Capture`: Prefix of the gallery screenshots.
+public procedure Verify(Renderer: Cui.CuiRenderer; Capture: string);
+begin
+  Selection(Renderer);
+  Trip(Renderer, Capture);
+  IdeaCapacity();
+end procedure;
+
+end unit;

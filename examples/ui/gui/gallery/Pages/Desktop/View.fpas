@@ -11,6 +11,7 @@ uses Gallery.Shared.Strings as Strings;
 uses GuiGallery.Pages.Desktop.Editor as Editor;
 uses GuiGallery.Pages.Desktop.HostActions as HostActions;
 uses GuiGallery.Pages.Desktop.State as S;
+uses GuiGallery.Pages.Desktop.TitleBar as TitleBar;
 uses GuiGallery.Pages.Desktop.Workspace as Workspace;
 uses GuiGallery.Shared.Sections as G;
 
@@ -20,7 +21,7 @@ uses GuiGallery.Shared.Sections as G;
 // - `Colors`: Current CUI palette.
 // - `Width`: Window width in logical points.
 // ## Returns
-// Editor chrome, docking, split view, and host commands.
+// Editor chrome, docking, split view, title bar, and host commands.
 public function View(
   Model: S.Model;
   Colors: Theme.Palette;
@@ -51,6 +52,8 @@ begin
         MinimumFirst := 96.0F, MinimumSecond := 120.0F, Vertical := Width < 440
       )
     ),
+    G.Heading of S.Msg(Strings.Get('Heading.TitleBar'), Strings.Get('Heading.TitleBarHint')),
+    TitleBar.View(Colors),
     G.Heading of S.Msg(Strings.Get('Heading.WindowAndClipboard')),
     HostActions.View(Model)
   ];

@@ -15,6 +15,7 @@ typedef struct {
     int path, dash, start_cap, end_cap, tone, color_palette, editable;
     uint32_t color_rgba;
     float width;
+    int max_label_utf8_bytes;
     const char *label;
 } fpas_board_link;
 

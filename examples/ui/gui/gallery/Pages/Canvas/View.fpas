@@ -366,7 +366,7 @@ begin
       'board-start-over', 'Start over', State.Msg.StartOver,
       new B.Options(Variant := S.ButtonVariant.Outline, Icon := Glyph($E148))
     ),
-    TripBoard.View(Model),
+    TripBoard.View(Model, Colors),
     G.Heading of State.Msg(
       Strings.Get('Heading.ResultCardAndSelectionBar'),
       Strings.Get('Heading.ResultCardAndSelectionBarHint')

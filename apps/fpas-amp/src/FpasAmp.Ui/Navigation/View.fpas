@@ -7,6 +7,7 @@ uses Fpas.Ui.Elements as E;
 uses Fpas.Ui.Layout as L;
 uses Fpas.Ui.Styles as Styles;
 uses Fpas.Ui.Widgets.Containers.EmptyStates as Empty;
+uses Fpas.Ui.Widgets.Desktop.TitleBars as TitleBars;
 uses Fpas.Ui.Widgets.Display.Texts as Texts;
 uses Fpas.Ui.Widgets.Feedback.Alerts as Alerts;
 uses Fpas.Ui.Widgets.Navigation.Navigation as Nav;
@@ -224,13 +225,30 @@ begin
     );
   end if;
 
+  const Flow: L.Flow := new L.Flow(
+    Padding := L.Spacing.Fixed(L.Measure.Logical(12)),
+    Gap := L.Spacing.Fixed(L.Measure.Logical(16)),
+    Align := L.Alignment.Stretch
+  );
+  const Surface: L.Flow := new L.Flow(
+    Align := L.Alignment.Stretch, Background := Theme.Colors.SurfaceMuted
+  );
+  if Sys.OperatingSystem.IsWindows() then
+    return E.Column of App.Msg(
+      Surface,
+      TitleBars.TitleBar of App.Msg(
+        'amp-title-side', [], new TitleBars.Options(Title := 'FPas-Amp', WindowButtons := false)
+      ),
+      E.Size of App.Msg(
+        E.Column of App.Msg(Flow, Navigation, Footer), new L.Flex(Basis := L.Extent.Fill)
+      )
+    );
+  end if;
+
   return E.Column of App.Msg(
-    new L.Flow(
-      Padding := L.Spacing.Fixed(L.Measure.Logical(12)),
-      Gap := L.Spacing.Fixed(L.Measure.Logical(16)),
-      Align := L.Alignment.Stretch,
-      Background := Theme.Colors.SurfaceMuted
-    ),
+    Flow with
+      Background := Theme.Colors.SurfaceMuted;
+    end with,
     E.Row of App.Msg(
       new L.Flow(Padding := L.Spacing.Fixed(L.Measure.Logical(4))),
       Texts.Text of App.Msg('FPas-Amp', Texts.Appearance.HeadingThree)

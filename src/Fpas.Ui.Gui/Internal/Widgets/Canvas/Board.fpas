@@ -19,6 +19,8 @@ uses Fpas.Ui.Widgets.Editors.NodeEditors as N;
 uses Fpas.Ui.Widgets.Overlays.Menus as M;
 
 uses System as Sys;
+uses System.Collections.Generic as Lists;
+uses System.Linq.Enumerable as Linq;
 
 // Reports what the board did since the last frame, right after it begins.
 procedure Report of TMsg(Frame: C.State of TMsg; Changed: function(D.Event): TMsg);
@@ -167,8 +169,9 @@ begin
       end if;
     end for;
 
+    var SelectedLink: int? := null;
     for Link: D.Link in Links do
-      discard Frame.Window.BoardLink(
+      const Selected: bool := Frame.Window.BoardLink(
         Link.Id,
         Link.From,
         Link.To,
@@ -185,10 +188,32 @@ begin
           Link.EditableLabel,
           Link.Width,
           Colors.Color(Link.Color),
-          cast Link.Tone as int
+          cast Link.Tone as int,
+          Link.MaxLabelUtf8Bytes
         )
       );
+      if Selected then
+        SelectedLink := Link.Id;
+      end if;
     end for;
+
+    const Expected: D.Selection? := Settings.ObservedSelection;
+    if Enabled and Expected <> null then
+      const SelectedItems: Lists.List of int := new Lists.List of int();
+      for Item: D.Item of TMsg in Items do
+        if Frame.Window.IsBoardItemSelected(Item.Id) then
+          SelectedItems.Add(Item.Id);
+        end if;
+      end for;
+
+      if SelectedLink <> Expected.SelectedLink
+        or not Linq.SequenceEqual of int(SelectedItems, Expected.SelectedItems)
+      then
+        Frame.Messages.Add(
+          Changed(D.Event.SelectionChanged(new D.Selection(SelectedItems.ToArray(), SelectedLink)))
+        );
+      end if;
+    end if;
 
     const Next: CuiEditors.CuiNodeView := Frame.Window.EndBoard();
     P.Root of TMsg(Frame, Id, Role, '', Enabled, Next.Zoom.ToString());

@@ -14,6 +14,10 @@ theme. The controller maps each child area's messages and commands into the
 application model. The owner thread applies messages. Background subscriptions
 publish inventory, scan progress, catalogue, playlist and playback changes.
 
+On Windows, the title bar spans the sidebar and main pane. Drag either segment
+to move the window. In a compact window, the title bar includes the navigation
+button. On Linux, the desktop draws the system title bar.
+
 Navigation persists stable route identities. A playlist route is validated
 after the first successful summary snapshot, and falls back to Music if the
 playlist has disappeared. A snapshot failure keeps the previous destinations

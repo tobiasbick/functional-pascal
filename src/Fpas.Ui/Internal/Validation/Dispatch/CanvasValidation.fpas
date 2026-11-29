@@ -23,6 +23,7 @@ uses Fpas.Ui.Widgets.Media.MediaImages as Media;
 
 uses System as Sys;
 uses System.Collections.Generic as Lists;
+uses System.Text.Encoding as Encoding;
 
 procedure Text(Value: string?; At: string);
 begin
@@ -434,6 +435,12 @@ begin
         end if;
 
         Text(Link.Label, Path);
+        if Link.EditableLabel and (Link.MaxLabelUtf8Bytes < 1 or Link.MaxLabelUtf8Bytes > 255
+          or Encoding.UTF8.GetByteCount(Link.Label) > Link.MaxLabelUtf8Bytes)
+        then
+          R.Reject(Path, 'An editable board label must fit its one-to-255-byte UTF-8 capacity.');
+        end if;
+
         C.Distance(Link.Width, Path);
         C.Color(Link.Color, Path);
       end for;

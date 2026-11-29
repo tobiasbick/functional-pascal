@@ -45,7 +45,7 @@ also shows the agent status during the simulated reply. Motion captures both
 values of the rolling-number example with reduced motion.
 Text and display clicks the blue swatch. Reader jumps to Install. App
 chrome opens the View menu after capturing the editor and workspace, then
-scrolls to the window actions.
+scrolls to the window actions and the title bar.
 Smart inputs captures the message field before and after opening the emoji palette.
 Charts captures the standalone sparkline sample in a separate window.
 Overview captures the workspace and metrics as well as the sidebar in both
@@ -82,6 +82,7 @@ reveals the swipe actions. The capture steps live in the following units.
 
 Run the [crop command](../src/Rendering/CropImages.fpas) on a completed capture
 directory. It runs headlessly and uses MagicScaler with its libpng codec.
+The project's [package versions](../Directory.Packages.props) pin both packages.
 
 ```sh
 dotnet run --project apps/gui-doc-captures/GuiDocCaptures.fpasproj -- --crop .temp-data/ui-selection docs/ui/gui/selection/images

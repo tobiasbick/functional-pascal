@@ -13,6 +13,7 @@ uses Fpas.Ui.Widgets.Canvas.CanvasControls as Controls;
 uses Fpas.Ui.Widgets.Editors.NodeEditors as Nodes;
 uses Fpas.Ui.Widgets.Inputs.ShortcutRecorders as Keys;
 
+uses GalleryBoardContract as BoardContract;
 uses GalleryHostAssertions as A;
 uses GuiGallery.App.State as State;
 uses GuiGallery.App.Update as Update;
@@ -255,6 +256,7 @@ end procedure;
 // - `Capture`: Prefix of the gallery screenshots.
 public procedure Verify(Renderer: Cui.CuiRenderer; Capture: string);
 begin
+  BoardContract.Verify(Renderer, Capture);
   NodeStatus(Renderer);
   MovedSampleBounds();
   CapturePage(State.Page.CanvasAndBars, Renderer, Capture + '-canvas', 1100);

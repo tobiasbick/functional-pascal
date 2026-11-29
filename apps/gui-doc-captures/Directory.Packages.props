@@ -1,0 +1,8 @@
+<!-- [Documentation](doc/captures.md#crop-and-check-the-images) -->
+<Project>
+  <Import Project="../../Directory.Packages.props" />
+  <ItemGroup>
+    <PackageVersion Include="PhotoSauce.MagicScaler" Version="0.15.0" />
+    <PackageVersion Include="PhotoSauce.NativeCodecs.Libpng" Version="1.6.59-preview1" />
+  </ItemGroup>
+</Project>

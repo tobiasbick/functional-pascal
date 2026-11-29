@@ -47,6 +47,7 @@ end unit;
 | `Item.FixedSize / Locked` | `false`. A locked item can be selected but not moved, resized or deleted. |
 | `Link.Id / From / To` | Unique ID and two existing items. |
 | `Link.Label / EditableLabel` | Empty / `false`. An editable label is edited in place and proposed with `Event.Relabel`. |
+| `Link.MaxLabelUtf8Bytes` | 255. Set a limit from one through 255 bytes for an editable label. |
 | `Link.Path / Dash / StartCap / EndCap` | `Curve` / `Solid` / `None` / `None`. |
 | `Link.Width / Color / Tone` | Zero uses 1.5 points. Automatic colors use the tone; `Neutral` uses the strong border color. |
 | `Width / Height` | `Fill` / 480 logical units. |
@@ -54,9 +55,16 @@ end unit;
 | `Snap` | Zero. A positive step makes moved and resized items land on that grid. |
 | `HideGrid / Minimap / DragSelects / ReadOnly` | `false`. |
 | `Connect / Enabled` | `true`. Turn off `Connect` to leave out the handles that draw lines. |
+| `ObservedSelection` | Null. Supply an empty `Selection` to observe changes. |
 | `Menu` | Null. Builds the context menu for a `Target`: an item, a line or the empty canvas. |
 
 ## Interaction
+
+CUI manages selection. Set `Options.ObservedSelection` to `new Selection()` and
+store the value from each `Event.SelectionChanged` in the model. Pass that
+value to the next view. `SelectedItems` lists the IDs in drawing order.
+`SelectedLink` is the line ID or null. The board reports an empty selection
+when the user clears it.
 
 The wheel zooms around the pointer. Dragging the empty canvas pans it, as do
 the middle button and Space with a drag; Shift or Ctrl with a drag draws a
@@ -93,6 +101,7 @@ the zoom as its value.
 ## Source files
 
 - [Board binding tests](../../../../tests/Fpas.Ui.Gui.Cui.Tests/Editors/CuiBoardTests.cs)
+- [Board gallery and selection tests](../../../../tests/Fixtures/gui-host/BoardContract.fpas)
 - [Trip ideas](../../../../examples/ui/gui/gallery/Pages/Canvas/Ideas.fpas)
 - `src/Fpas.Ui.Gui/Internal/Widgets/Canvas/`
   - [Board.fpas](../../../../src/Fpas.Ui.Gui/Internal/Widgets/Canvas/Board.fpas)

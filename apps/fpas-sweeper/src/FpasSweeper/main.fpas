@@ -17,7 +17,8 @@ begin
     new Gui.Options(
       Title := 'FPas-Sweeper', AppId := 'io.github.tobiasbick.FpasSweeper', Width := 1120,
       Height := 760,
-      MinimumWidth := 740, MinimumHeight := 640
+      MinimumWidth := 740, MinimumHeight := 640,
+      CustomTitleBar := Sys.OperatingSystem.IsWindows()
     ),
     View.ThemeFor
   );

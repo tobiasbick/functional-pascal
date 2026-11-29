@@ -3,6 +3,7 @@
 unit GuiGallery.Pages.Canvas.TripBoard;
 
 uses Fpas.Ui.Elements as E;
+uses Fpas.Ui.Graphics as Graphics;
 uses Fpas.Ui.Layout as L;
 uses Fpas.Ui.Styles as S;
 uses Fpas.Ui.Widgets.Canvas.Boards as Boards;
@@ -11,6 +12,7 @@ uses Fpas.Ui.Widgets.Editors.NodeEditors as N;
 uses Fpas.Ui.Widgets.Inputs.Checkboxes as Check;
 uses Fpas.Ui.Widgets.Inputs.InlineEdits as Inline;
 uses Fpas.Ui.Widgets.Overlays.Menus as M;
+uses Fpas.Ui.Widgets.Theming.Themes as Theme;
 
 uses GuiGallery.Pages.Canvas.Ideas as Trip;
 uses GuiGallery.Pages.Canvas.State as State;
@@ -37,18 +39,24 @@ begin
   return S.Tone.Neutral;
 end function;
 
-function Content(Idea: Trip.Idea; Model: State.Model): array of E.Element of State.Msg;
+function Content(
+  Idea: Trip.Idea;
+  Model: State.Model;
+  Colors: Theme.Palette
+): array of E.Element of State.Msg;
 begin
   const Parts: Lists.List of E.Element of State.Msg := new Lists.List of E.Element of State.Msg();
   Parts.Add(
     Inline.InlineEdit of State.Msg(
       'canvas-board-title-' + Idea.Id.ToString(), Idea.Title,
       function(Value: string): State.Msg => State.Msg.Retitle(Idea.Id, Value),
-      new Inline.Options(Width := L.Extent.Fill)
+      new Inline.Options(MaxUtf8Bytes := 47, Width := L.Extent.Fill)
     )
   );
   if Idea.Note <> '' then
-    Parts.Add(E.Styled of State.Msg(E.Text of State.Msg(Idea.Note), S.Role.Caption));
+    Parts.Add(
+      E.FormattedText of State.Msg(Idea.Note, Graphics.Font.Body, 12.0F, Colors.TextSecondary)
+    );
   end if;
 
   if Idea.Id = 2 then
@@ -138,9 +146,10 @@ end function;
 // The trip board from the CUI gallery's Canvas page, with its zoom rail.
 // ## Parameters
 // - `Model`: Current page state.
+// - `Colors`: Active gallery palette.
 // ## Returns
 // The board and its canvas controls.
-public function View(Model: State.Model): E.Element of State.Msg;
+public function View(Model: State.Model; Colors: Theme.Palette): E.Element of State.Msg;
 begin
   const Items: Lists.List of Boards.Item of State.Msg := new Lists.List of Boards.Item of State.Msg();
   for Idea: Trip.Idea in Model.Ideas do
@@ -148,7 +157,7 @@ begin
       new Boards.Item of State.Msg(
         Id := Idea.Id,
         Bounds := Idea.Bounds,
-        Content := Content(Idea, Model),
+        Content := Content(Idea, Model, Colors),
         Tone := Idea.Tone,
         Radius := if Idea.Pill then
           -1.0F
@@ -173,7 +182,8 @@ begin
           Boards.Dash.Solid
         end if,
         EndCap := Boards.Cap.Arrow,
-        Tone := ToneOf(Model, Line.To)
+        Tone := ToneOf(Model, Line.To),
+        MaxLabelUtf8Bytes := 31
       )
     );
   end for;
@@ -238,7 +248,7 @@ end function;
 
 function Join(Model: State.Model; From: int; To: int): State.Model;
 begin
-  if Model.Lines.Length >= MaxLines then
+  if Model.NextLine > MaxLines then
     return Model;
   end if;
 
@@ -252,20 +262,18 @@ end function;
 
 function Add(Model: State.Model; X: float; Y: float; Tone: S.Tone; From: int): State.Model;
 begin
-  if Model.Ideas.Length >= MaxIdeas then
+  if Model.NextIdea >= MaxIdeas then
     return Model;
   end if;
 
-  var Id: int := 0;
-  for Idea: Trip.Idea in Model.Ideas do
-    Id := Sys.Math.Max(Id, Idea.Id + 1);
-  end for;
+  const Id: int := Model.NextIdea;
   const Ideas: Lists.List of Trip.Idea := new Lists.List of Trip.Idea(Model.Ideas);
   Ideas.Add(
     new Trip.Idea(Id, new Boards.Rect(X - 80.0F, Y - 20.0F, 160.0F, 0.0F), 'New idea', '', Tone)
   );
   const Added: State.Model := Model with
     Ideas := Ideas.ToArray();
+    NextIdea := Id + 1;
   end with;
   return if From >= 0 then
     Join(Added, From, Id)
@@ -333,6 +341,7 @@ begin
       else
         Model
       end if;
+    when Boards.Event.SelectionChanged(_): Model;
   end case;
 end function;
 

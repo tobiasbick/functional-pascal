@@ -9,6 +9,7 @@ uses Fpas.Ui.Widgets.Actions.Buttons as Buttons;
 uses Fpas.Ui.Widgets.Actions.SegmentedControls as Segments;
 uses Fpas.Ui.Widgets.Charts.Metrics as Metrics;
 uses Fpas.Ui.Widgets.Containers.Cards as Cards;
+uses Fpas.Ui.Widgets.Desktop.TitleBars as TitleBars;
 uses Fpas.Ui.Widgets.Display.Texts as Texts;
 uses Fpas.Ui.Widgets.Inputs.NumberFields as Numbers;
 uses Fpas.Ui.Widgets.Theming.ThemeSwitchers as Appearance;
@@ -17,6 +18,7 @@ uses Fpas.Ui.Widgets.Theming.Themes as Themes;
 uses FpasSweeper.BoardView as Board;
 uses FpasSweeper.Game as Game;
 uses FpasSweeper.State as S;
+uses System as Sys;
 uses System.Globalization as Culture;
 
 const Margin: int := 24;
@@ -187,17 +189,36 @@ public function Build(
 ): E.Element of S.Msg;
 begin
   const FillHeight: L.Flex := new L.Flex(Height := new L.AxisSize(Basis := L.Extent.Fill));
-  return E.Size of S.Msg(
+  const NativeCaption: bool := Sys.OperatingSystem.IsWindows();
+  const Panes: E.Element of S.Msg := E.Size of S.Msg(
+    E.Row of S.Msg(
+      new L.Flow(Gap := Space(PaneGap), Align := L.Alignment.Start),
+      Board.Build(Model), Settings(Model)
+    ),
+    FillHeight
+  );
+  const GameScreen: E.Element of S.Msg := E.Size of S.Msg(
     E.Column of S.Msg(
       new L.Flow(Gap := Space(18), Padding := Space(Margin)),
-      Texts.Text of S.Msg('FPas-Sweeper', Texts.Appearance.HeadingOne),
-      E.Size of S.Msg(
-        E.Row of S.Msg(
-          new L.Flow(Gap := Space(PaneGap), Align := L.Alignment.Start),
-          Board.Build(Model), Settings(Model)
-        ),
-        FillHeight
-      )
+      if NativeCaption then
+        [Panes]
+      else
+        [Texts.Text of S.Msg('FPas-Sweeper', Texts.Appearance.HeadingOne), Panes]
+      end if
+    ),
+    FillHeight
+  );
+  if not NativeCaption then
+    return GameScreen;
+  end if;
+
+  return E.Size of S.Msg(
+    E.Column of S.Msg(
+      new L.Flow(Align := L.Alignment.Stretch),
+      TitleBars.TitleBar of S.Msg(
+        'sweeper-title', [], new TitleBars.Options(Title := 'FPas-Sweeper')
+      ),
+      GameScreen
     ),
     FillHeight
   );

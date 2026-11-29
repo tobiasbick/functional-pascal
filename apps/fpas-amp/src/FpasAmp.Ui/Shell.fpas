@@ -11,6 +11,7 @@ uses Fpas.Ui.Gui.Desktop as GuiHost;
 uses Fpas.Ui.Layout as L;
 uses Fpas.Ui.Mvu.Application as Mvu;
 uses Fpas.Ui.Widgets.Actions.IconButtons as Icons;
+uses Fpas.Ui.Widgets.Desktop.TitleBars as TitleBars;
 uses Fpas.Ui.Widgets.Display.Texts as Texts;
 uses Fpas.Ui.Widgets.Overlays.Sheets as Sheets;
 uses Fpas.Ui.Widgets.Theming.Themes as Themes;
@@ -48,6 +49,42 @@ begin
   return new L.Flex(Basis := L.Extent.Fixed(L.Measure.Logical(Width)));
 end function;
 
+function MainHeader(Compact: bool; NativeCaption: bool): E.Element of M.Msg;
+begin
+  if not Compact then
+    return TitleBars.TitleBar of M.Msg('amp-title-main', []);
+  end if;
+
+  const Navigation: E.Element of M.Msg := Icons.IconButton of M.Msg(
+    'drawer-open',
+    Sys.Char.ConvertFromUtf32($E115),
+    'Navigation',
+    M.Msg.Navigation(Nav.Msg.SetDrawer(true)),
+    new Icons.Options(
+      ControlSize := if NativeCaption then
+        Icons.Size.Small
+      else
+        Icons.Size.Medium
+      end if
+    )
+  );
+  if NativeCaption then
+    return TitleBars.TitleBar of M.Msg(
+      'amp-title-main', [Navigation], new TitleBars.Options(Title := 'FPas-Amp')
+    );
+  end if;
+
+  return E.Row of M.Msg(
+    new L.Flow(
+      Padding := L.Spacing.Fixed(L.Measure.Logical(12)),
+      Gap := L.Spacing.Fixed(L.Measure.Logical(8)),
+      Align := L.Alignment.Center
+    ),
+    Navigation,
+    Texts.Text of M.Msg('FPas-Amp', Texts.Appearance.HeadingThree)
+  );
+end function;
+
 function SelectedPlaylist(Navigation: Nav.State): Lists.Summary?;
 begin
   return case Navigation.Active of
@@ -71,6 +108,7 @@ begin
   end if) as int;
   const Height: int := cast (Viewport.LogicalHeight ?? 680.0F) as int;
   const Compact: bool := Width < NavView.DrawerBreakpoint;
+  const NativeCaption: bool := Sys.OperatingSystem.IsWindows();
   var Settings: bool := false;
   case Current.Navigation.Active of
     when Nav.Route.Page(Nav.Page.Settings):
@@ -167,23 +205,11 @@ begin
       )
     )
   end if;
-  const Main: E.Element of M.Msg := if Compact then
+  const Main: E.Element of M.Msg := if Compact or NativeCaption then
     E.Column of M.Msg(
       new L.Flow(Align := L.Alignment.Stretch),
-      E.Row of M.Msg(
-        new L.Flow(
-          Padding := L.Spacing.Fixed(L.Measure.Logical(12)),
-          Gap := L.Spacing.Fixed(L.Measure.Logical(8)),
-          Align := L.Alignment.Center
-        ),
-        Icons.IconButton of M.Msg(
-          'drawer-open',
-          Sys.Char.ConvertFromUtf32($E115),
-          'Navigation',
-          M.Msg.Navigation(Nav.Msg.SetDrawer(true))
-        ),
-        Texts.Text of M.Msg('FPas-Amp', Texts.Appearance.HeadingThree)
-      ), E.Size of M.Msg(Framed, Fill)
+      MainHeader(Compact, NativeCaption),
+      E.Size of M.Msg(Framed, Fill)
     )
   else
     Framed
@@ -339,7 +365,8 @@ public type Session = record implements Sys.IDisposable
       View,
       new GuiHost.Options(
         Title := 'FPas-Amp', AppId := 'io.github.tobiasbick.FpasAmp',
-        Theme := M.Theme(Initial, null), Placement := Window
+        Theme := M.Theme(Initial, null), Placement := Window,
+        CustomTitleBar := Sys.OperatingSystem.IsWindows()
       ),
       M.Theme,
       OnCloseRequested := function(): M.Msg => M.Msg.Closing(Port.Stop(Last.Player))

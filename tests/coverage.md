@@ -182,7 +182,13 @@ Veil, Kanban and NodeEditor bodies. `ModalPreflightContract` checks Reasoning
 and realized virtual/grid content restrictions without defeating virtualization.
 `TypewriterObservationContract` checks completion across cached repaint,
 covered/closing frames, replay, replacement and removal. `TourContract` checks
-count-format preflight; `CanvasBarsContract` includes displaced-node Fit bounds.
+count-format preflight. `CanvasBarsContract` includes displaced-node Fit bounds
+and runs `BoardContract` with both renderers. `BoardContract` checks selection
+reports, edits, context menus, dragging, connection drops, zoom and Start over.
+The CUI reference crop checks the trip board's secondary text.
+`TitleBarContract` checks the two App chrome segments and their tool messages
+at both gallery widths. `DesktopChromeContract` checks the docked scene tree
+through its control identity when the native panel closes and reopens.
 `CuiVeilScopeTests` checks nested covered/revealed bodies and sibling focus after
 their native scopes close, under both renderers.
 

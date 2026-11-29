@@ -276,6 +276,8 @@
   <data name="Heading.TimeHistogram" xml:space="preserve"><value>Zeit-Histogramm</value></data>
   <data name="Heading.TimeHistogramHint" xml:space="preserve"><value>Ziehe, um einen Bereich auszuwählen. Ein Klick hebt die Auswahl auf.</value></data>
   <data name="Heading.TimelineEditor" xml:space="preserve"><value>Zeitleisteneditor</value></data>
+  <data name="Heading.TitleBar" xml:space="preserve"><value>Titelleiste</value></data>
+  <data name="Heading.TitleBarHint" xml:space="preserve"><value>Die oberste Zeile eines Fensters, mit einem Abschnitt über der Seitenleiste.</value></data>
   <data name="Heading.Toasts" xml:space="preserve"><value>Kurzmeldungen</value></data>
   <data name="Heading.ToastsHint" xml:space="preserve"><value>Meldungen stapeln sich, klappen beim Überfahren auf und pausieren beim Lesen.</value></data>
   <data name="Heading.ToggleGroup" xml:space="preserve"><value>Schaltergruppe</value></data>
@@ -511,6 +513,10 @@
   <data name="Text.TextFields" xml:space="preserve"><value>Textfelder</value></data>
   <data name="Text.ThemeDark" xml:space="preserve"><value>Dunkel</value></data>
   <data name="Text.ThemeLight" xml:space="preserve"><value>Hell</value></data>
+  <data name="Text.TitleBarBody" xml:space="preserve"><value>Mit CustomTitleBar unter Windows verschiebt die Leiste das Fenster, ein Doppelklick maximiert es und die Fensterschaltflächen folgen auf das letzte Steuerelement.</value></data>
+  <data name="Text.TitleBarMore" xml:space="preserve"><value>Mehr</value></data>
+  <data name="Text.TitleBarSearch" xml:space="preserve"><value>Suchen</value></data>
+  <data name="Text.TitleBarShare" xml:space="preserve"><value>Teilen</value></data>
   <data name="Text.TwoFactorEnabled" xml:space="preserve"><value>Zwei-Faktor-Authentifizierung ist aktiv</value></data>
   <data name="Text.UnitedStates" xml:space="preserve"><value>Vereinigte Staaten</value></data>
   <data name="Text.UploadingAssets" xml:space="preserve"><value>Dateien werden hochgeladen</value></data>

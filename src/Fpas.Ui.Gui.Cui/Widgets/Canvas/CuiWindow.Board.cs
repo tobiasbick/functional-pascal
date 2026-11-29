@@ -117,6 +117,10 @@ public sealed partial class CuiWindow
             throw new ArgumentOutOfRangeException(nameof(options));
         CheckBoardColor(options.Color);
         if (options.Label is not null) Utf8.Validate(options.Label, nameof(options));
+        if (options.EditableLabel &&
+            (options.MaxLabelUtf8Bytes is < 1 or > 255 ||
+             Utf8.Encoding.GetByteCount(options.Label ?? "") > options.MaxLabelUtf8Bytes))
+            throw new ArgumentOutOfRangeException(nameof(options), "The editable label exceeds its UTF-8 capacity.");
         nint label = options.Label is null ? 0 : Marshal.StringToCoTaskMemUTF8(options.Label);
         try
         {
@@ -124,7 +128,8 @@ public sealed partial class CuiWindow
             {
                 Path = options.Path, Dash = options.Dash, StartCap = options.StartCap, EndCap = options.EndCap,
                 Tone = options.Tone, ColorPalette = options.Color.Palette, ColorRgba = options.Color.Rgba,
-                Editable = options.EditableLabel ? 1 : 0, Width = options.Width, Label = label
+                Editable = options.EditableLabel ? 1 : 0, Width = options.Width,
+                MaxLabelUtf8Bytes = options.MaxLabelUtf8Bytes, Label = label
             };
             return NativeMethods.BoardLink(context, id, from, to, native) != 0;
         }

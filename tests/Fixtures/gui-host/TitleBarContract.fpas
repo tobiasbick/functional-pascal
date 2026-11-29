@@ -1,0 +1,125 @@
+// [Documentation](../../../docs/ui/gui/app-chrome/title-bar.md)
+
+unit GalleryTitleBarContract;
+
+uses Fpas.Ui.Gui.Application as Gui;
+uses Fpas.Ui.Gui.Cui as Cui;
+uses Fpas.Ui.Gui.Internal.Core.Context as Context;
+uses Fpas.Ui.Gui.Internal.Hosting.Session as Host;
+uses Fpas.Ui.Mvu.Application as Mvu;
+
+uses GalleryHostAssertions as A;
+uses GuiGallery.App.State as State;
+uses GuiGallery.App.Update as Update;
+uses GuiGallery.App.View as Gallery;
+uses GuiGallery.Pages.Desktop.State as Desktop;
+
+procedure CheckPage(Renderer: Cui.CuiRenderer; Width: int);
+  function Observe(
+    Model: State.Model;
+    Message: State.Msg
+  ): Mvu.Transition of (State.Model, State.Msg);
+  begin
+    case Message of
+      when State.Msg.Desktop(Desktop.Msg.Command(const Key: string)):
+        LastCommand := Key;
+        Clicks := Clicks + 1;
+      else
+    end case;
+
+    return Update.Update(Model, Message);
+  end function;
+  procedure Inject();
+  begin
+    Window.MovePointer(X, Y);
+    Window.SetLeftButton(Pressed);
+    if ScrollToEnd then
+      var Offset: float := 0.0F;
+      var Maximum: float := 0.0F;
+      Window.ScrollState(Scroll, 0, 10000.0F, out Offset, out Maximum);
+    end if;
+  end procedure;
+  procedure Draw(Session: Gui.Session of State.Msg);
+  begin
+    for Step: int := 1 to 4 do
+      A.Check(Session.Step(), 'The title bar gallery closed.');
+    end for;
+  end procedure;
+  procedure ClickTool(Session: Gui.Session of State.Msg; Key: string; Bar: Cui.CuiRectangle);
+  begin
+    const Tool: Gui.Control := A.Control(Session, Key);
+    const Bounds: Cui.CuiRectangle := Tool.Bounds;
+    A.Check(
+      Tool.Enabled and Bounds.Width > 0.0F and Bounds.Height > 0.0F
+      and Bounds.X >= Bar.X and Bounds.X + Bounds.Width <= Bar.X + Bar.Width
+      and Bounds.Y >= Bar.Y and Bounds.Y + Bounds.Height <= Bar.Y + Bar.Height,
+      'The main segment must contain the title bar tool ' + Key + '.'
+    );
+    const Before: int := Clicks;
+    X := Bounds.X + Bounds.Width * 0.5F;
+    Y := Bounds.Y + Bounds.Height * 0.5F;
+    Draw(Session);
+    Pressed := true;
+    Draw(Session);
+    Pressed := false;
+    Draw(Session);
+    A.Check(
+      LastCommand = Key and Clicks = Before + 1,
+      'The title bar tool must post ' + Key + ' once.'
+    );
+  end procedure;
+begin
+  const Scroll: string := Context.Token('scroll', State.MainScrollId);
+  var ScrollToEnd: bool := false;
+  var Pressed: bool := false;
+  var X: float := -1.0F;
+  var Y: float := -1.0F;
+  var Clicks: int := 0;
+  var LastCommand: string := '';
+  const Window: Cui.CuiWindow := new Cui.CuiWindow(
+    'Title bar gallery contract',
+    Width,
+    1040,
+    Renderer,
+    true
+  );
+  Window.SetReducedMotion(true);
+  using const Session: Gui.Session of State.Msg := Host.Start of (State.Model, State.Msg)(
+    new State.Model(Active := State.Page.Desktop), Observe, Gallery.Build,
+    Window, 32, Inject, ThemeFor := Update.ThemeFor
+  );
+  Draw(Session);
+  ScrollToEnd := true;
+  Draw(Session);
+  ScrollToEnd := false;
+  Draw(Session);
+
+  const Side: Gui.Control := A.Control(Session, 'desktop-title-side');
+  const Main: Gui.Control := A.Control(Session, 'desktop-title-main');
+  A.Check(
+    Side.Role = 'title-bar' and Side.Text = 'Workspace'
+    and Main.Role = 'title-bar' and Main.Text = 'harbor_town',
+    'The gallery must present both named title bar segments.'
+  );
+  A.Check(
+    Side.Bounds.Width > 0.0F and Main.Bounds.Width > 0.0F
+    and Side.Bounds.Y = Main.Bounds.Y and Side.Bounds.Height = Main.Bounds.Height
+    and Side.Bounds.X + Side.Bounds.Width <= Main.Bounds.X
+    and Main.Bounds.Y >= 0.0F and Main.Bounds.Y + Main.Bounds.Height <= 1040.0F,
+    'Both title bar segments must fit in one visible row.'
+  );
+  ClickTool(Session, 'title-search', Main.Bounds);
+  ClickTool(Session, 'title-share', Main.Bounds);
+  ClickTool(Session, 'title-more', Main.Bounds);
+end procedure;
+
+// Checks the title bar segments and tool actions on the App chrome page.
+// ## Parameters
+// - `Renderer`: Native gallery renderer.
+public procedure Verify(Renderer: Cui.CuiRenderer);
+begin
+  CheckPage(Renderer, 1100);
+  CheckPage(Renderer, 550);
+end procedure;
+
+end unit;

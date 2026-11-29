@@ -1,0 +1,108 @@
+// [Documentation](../../../../../../docs/ui/gui/app-chrome/title-bar.md)
+
+unit GuiGallery.Pages.Desktop.TitleBar;
+
+uses Fpas.Ui.Elements as E;
+uses Fpas.Ui.Graphics as Graphics;
+uses Fpas.Ui.Layout as L;
+uses Fpas.Ui.Styles as Styles;
+uses Fpas.Ui.Widgets.Actions.IconButtons as Icons;
+uses Fpas.Ui.Widgets.Desktop.TitleBars as T;
+uses Fpas.Ui.Widgets.Theming.Themes as Theme;
+
+uses Gallery.Shared.Strings as Strings;
+uses GuiGallery.Pages.Desktop.State as S;
+uses GuiGallery.Shared.Sections as G;
+uses System as Sys;
+
+const SidebarWidth: int := 180;
+
+function Glyph(CodePoint: int): string;
+begin
+  return Sys.Char.ConvertFromUtf32(CodePoint);
+end function;
+
+function Tool(Id: string; CodePoint: int; Tooltip: string): E.Element of S.Msg;
+begin
+  return Icons.IconButton of S.Msg(
+    Id, Glyph(CodePoint), Tooltip, S.Msg.Command(Id),
+    new Icons.Options(ControlSize := Icons.Size.Small)
+  );
+end function;
+
+function Line(Text: string; Size: float; Color: Graphics.Color): E.Element of S.Msg;
+begin
+  return E.FormattedText of S.Msg(Text, Graphics.Font.Body, Size, Color);
+end function;
+
+function Sidebar(Colors: Theme.Palette): E.Element of S.Msg;
+begin
+  return E.Size of S.Msg(
+    E.Column of S.Msg(
+      new L.Flow(Background := Colors.SurfaceMuted),
+      T.TitleBar of S.Msg(
+        'desktop-title-side', [],
+        new T.Options(
+          Icon := Glyph($E20A), Title := 'Workspace', Border := false, WindowButtons := false
+        )
+      ),
+      E.Column of S.Msg(
+        new L.Flow(Padding := G.Points(12), Gap := G.Points(6)),
+        Line('harbor_town', 13.0F, Colors.Foreground),
+        Line('market_square', 13.0F, Colors.TextMuted),
+        Line('lighthouse', 13.0F, Colors.TextMuted)
+      )
+    ),
+    new L.Flex(Width := new L.AxisSize(Basis := L.Extent.Fixed(L.Measure.Logical(SidebarWidth))))
+  );
+end function;
+
+function Main(Colors: Theme.Palette): E.Element of S.Msg;
+begin
+  return E.Size of S.Msg(
+    E.Column of S.Msg(
+      new L.Flow(Background := Colors.Surface),
+      T.TitleBar of S.Msg(
+        'desktop-title-main',
+        [
+          E.Spacer of S.Msg(),
+          Tool('title-search', $E151, Strings.Get('Text.TitleBarSearch')),
+          Tool('title-share', $E156, Strings.Get('Text.TitleBarShare')),
+          Tool('title-more', $E0B6, Strings.Get('Text.TitleBarMore'))
+        ],
+        new T.Options(Title := 'harbor_town')
+      ),
+      E.Column of S.Msg(
+        new L.Flow(Padding := G.Points(16), Gap := G.Points(6)),
+        Line(Strings.Get('Text.TitleBarBody'), 13.0F, Colors.TextMuted)
+      )
+    ),
+    new L.Flex(Basis := L.Extent.Fill)
+  );
+end function;
+
+// Builds a window's top row from two title bar segments: one over a sidebar and the main one.
+//
+// The gallery keeps the system frame, so the bars draw without window buttons and do not move
+// the window. A window opened with `Desktop.Options.CustomTitleBar` gets both on Windows.
+// ## Parameters
+// - `Colors`: Current CUI palette.
+// ## Returns
+// The framed example with its sidebar and main segments.
+public function View(Colors: Theme.Palette): E.Element of S.Msg;
+begin
+  return E.Size of S.Msg(
+    E.Styled of S.Msg(
+      E.Row of S.Msg(
+        new L.Flow(Align := L.Alignment.Stretch),
+        Sidebar(Colors),
+        E.Divider of S.Msg(),
+        Main(Colors)
+      ),
+      Styles.Role.OutlinedPanel
+    ),
+    new L.Flex(Height := new L.AxisSize(Basis := L.Extent.Fixed(L.Measure.Logical(150))))
+  );
+end function;
+
+end unit;

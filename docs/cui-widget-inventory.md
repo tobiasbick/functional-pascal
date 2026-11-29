@@ -500,10 +500,14 @@ editor bars, document tabs, docking and split panes.
   The Windows gallery switches encoding through the keyed native item. The TUI
   App chrome page uses the same status items and lets users cycle indentation,
   encoding and language. Narrow terminals show fewer items.
-- [ ] <a id="cui_title_bar"></a>[Title bar](ui/gui/app-chrome/title-bar.md) (`cui_title_bar`,
+- [x] <a id="cui_title_bar"></a>[Title bar](ui/gui/app-chrome/title-bar.md) (`cui_title_bar`,
   `cui_app_desc.custom_title_bar`): `TitleBars.TitleBar` and
-  `Desktop.Options.CustomTitleBar`. Builds and binding checks cover the bar;
-  the gallery example, captures and Windows frame checks are open.
+  `Desktop.Options.CustomTitleBar`. App chrome shows a sidebar segment and a
+  main segment with tools. Windows tests check the missing system caption,
+  both segments as the caption, a control as content, the snap layouts' target
+  and double-click maximize and restore. The gallery test checks both segments
+  and their tools at two widths. The Windows desktop check covers dragging,
+  top-edge resizing, the window shadow and the visible snap layouts menu.
   TUI: graphical profile required.
 - [x] <a id="cui_dockspace"></a>[Docking workspace and panels](ui/gui/app-chrome/dockspace.md) (`cui_dockspace`, `cui_dock_panel`): App chrome
   shows the reference panel arrangement, panel toggles and layout reset. Tests
@@ -1014,13 +1018,15 @@ See the [Planning gallery comparison](future/cui-compare/README.md#planning-evid
 for layout and input checks against the original page. Read-only week events
 and Gantt tasks support activation. [Planning API][fpas-files-planning]
 
-- [ ] <a id="cui_board"></a>[Board](ui/gui/canvas-and-bars/board.md) (`cui_board_begin`,
+- [x] <a id="cui_board"></a>[Board](ui/gui/canvas-and-bars/board.md) (`cui_board_begin`,
   `cui_board_item`, `cui_board_link`, `cui_board_selected`, `cui_board_item_deleted`,
   `cui_board_link_removed`, `cui_board_label_changed`, `cui_board_link_created`,
-  `cui_board_link_dropped`, `cui_board_activated` and `cui_board_menu`): `Boards.Board`. Canvas shows the original trip board with
-  editable titles and labels, the packing list, the context menu, Start over and
-  the zoom rail. Builds and a smoke capture cover the widget; binding tests,
-  gallery captures and the CUI comparison are open. TUI: graphical profile required.
+  `cui_board_link_dropped`, `cui_board_activated` and `cui_board_menu`): `Boards.Board`
+  reports the native item and line selection. Canvas and bars uses the original
+  trip board with editable titles and labels, the packing list, the context menu,
+  Start over and the zoom rail. Binding tests check input and event data.
+  The gallery tests check selection, model updates and a CUI reference crop.
+  TUI: graphical profile required.
 - [x] <a id="cui_node_editor_begin"></a>[Node editor with pins, links, and node content](ui/gui/canvas-and-bars/node-editor.md) (`cui_node_editor_begin`,
   `cui_node_begin`, `cui_node_input`, `cui_node_output`,
   `cui_node_content_begin`, `cui_node_link`): Canvas and bars uses the original

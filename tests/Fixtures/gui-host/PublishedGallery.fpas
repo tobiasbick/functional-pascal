@@ -57,6 +57,7 @@ uses GalleryTableContract as TableContract;
 uses GalleryTextAreaContract as TextAreaContract;
 uses GalleryTextFieldContract as TextFieldContract;
 uses GalleryTimePickersContract as TimePickersContract;
+uses GalleryTitleBarContract as TitleBarContract;
 uses GalleryToastContract as ToastContract;
 uses GalleryToggleGroupContract as ToggleGroupContract;
 uses GalleryTooltipContract as TooltipContract;
@@ -286,6 +287,7 @@ begin
   CuiCapabilities.Verify(Renderer);
   EditingToolsContract.Verify(Renderer, Capture);
   DesktopChromeContract.Verify(Renderer, Capture);
+  TitleBarContract.Verify(Renderer);
   LayoutContract.Verify(Renderer, Capture);
   NativeBoxContract.Verify(Renderer);
   ScrollOptionsContract.Verify(Renderer);

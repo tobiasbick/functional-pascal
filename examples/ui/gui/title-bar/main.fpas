@@ -1,0 +1,134 @@
+// [Documentation](README.md)
+
+program TitleBarApp;
+
+uses Fpas.Ui.Elements as E;
+uses Fpas.Ui.Graphics as G;
+uses Fpas.Ui.Gui.Desktop as Gui;
+uses Fpas.Ui.Layout as L;
+uses Fpas.Ui.Mvu.Application as App;
+uses Fpas.Ui.Widgets.Actions.IconButtons as Icons;
+uses Fpas.Ui.Widgets.Desktop.TitleBars as T;
+uses Fpas.Ui.Widgets.Theming.Themes as Themes;
+
+uses System as Sys;
+
+type Msg = variant
+  ToggleTheme;
+end variant;
+
+function Update(Dark: bool; Message: Msg): App.Transition of (bool, Msg);
+begin
+  return case Message of
+    when Msg.ToggleTheme: new App.Transition of (bool, Msg)(not Dark, []);
+  end case;
+end function;
+
+function ThemeFor(Dark: bool): Themes.Theme;
+begin
+  return if Dark then
+    Themes.Dark()
+  else
+    Themes.Light()
+  end if;
+end function;
+
+function Points(Units: int): L.Spacing;
+begin
+  return L.Spacing.Fixed(L.Measure.Logical(Units));
+end function;
+
+function Sidebar(Colors: Themes.Palette): E.Element of Msg;
+begin
+  return E.Size of Msg(
+    E.Column of Msg(
+      new L.Flow(Background := Colors.SurfaceMuted),
+      T.TitleBar of Msg(
+        'side', [],
+        new T.Options(
+          Icon := Sys.Char.ConvertFromUtf32($E596), Title := 'Notes', Border := false,
+          WindowButtons := false
+        )
+      ),
+      E.Column of Msg(
+        new L.Flow(Padding := Points(12), Gap := Points(6)),
+        E.Text of Msg('Inbox'),
+        E.Text of Msg('Drafts'),
+        E.Text of Msg('Archive')
+      )
+    ),
+    new L.Flex(Width := new L.AxisSize(Basis := L.Extent.Fixed(L.Measure.Logical(200))))
+  );
+end function;
+
+function Main(Dark: bool; Colors: Themes.Palette): E.Element of Msg;
+begin
+  return E.Size of Msg(
+    E.Column of Msg(
+      new L.Flow(),
+      T.TitleBar of Msg(
+        'main',
+        [
+          E.Spacer of Msg(),
+          Icons.IconButton of Msg(
+            'theme',
+            Sys.Char.ConvertFromUtf32(
+              if Dark then
+                $E178
+              else
+                $E11E
+              end if
+            ),
+            if Dark then
+              'Light theme'
+            else
+              'Dark theme'
+            end if,
+            Msg.ToggleTheme,
+            new Icons.Options(ControlSize := Icons.Size.Small)
+          )
+        ],
+        new T.Options(Title := 'Inbox')
+      ),
+      E.Column of Msg(
+        new L.Flow(Padding := Points(16), Gap := Points(8)),
+        E.FormattedText of Msg(
+          'On Windows, drag the bar to move the window, double-click it to maximize ' +
+          'and hover over maximize for snap layouts. Elsewhere the system keeps its ' +
+          'title bar and this bar has no window buttons.',
+          G.Font.Body, 13.0F, Colors.TextMuted
+        )
+      )
+    ),
+    new L.Flex(Basis := L.Extent.Fill)
+  );
+end function;
+
+function View(Dark: bool; Viewport: L.Viewport): E.Element of Msg;
+begin
+  const Colors: Themes.Palette := ThemeFor(Dark).Colors;
+  return E.Size of Msg(
+    E.Row of Msg(
+      new L.Flow(Align := L.Alignment.Stretch),
+      Sidebar(Colors),
+      E.Divider of Msg(),
+      Main(Dark, Colors)
+    ),
+    new L.Flex(Basis := L.Extent.Fill)
+  );
+end function;
+
+begin
+  Gui.Run of (bool, Msg)(
+    false,
+    Update,
+    View,
+    new Gui.Options(
+      Title := 'Title bar', Width := 760, Height := 460, MinimumWidth := 560,
+      CustomTitleBar := true
+    ),
+    ThemeFor
+  );
+end;
+
+end program;

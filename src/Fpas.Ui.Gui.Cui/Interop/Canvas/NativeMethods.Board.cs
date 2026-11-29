@@ -21,6 +21,7 @@ internal struct NativeBoardLink
     public int Path, Dash, StartCap, EndCap, Tone, ColorPalette, Editable;
     public uint ColorRgba;
     public float Width;
+    public int MaxLabelUtf8Bytes;
     public nint Label;
 }
 

@@ -144,8 +144,8 @@ begin
     when M.Msg.StartOver: Model with
       Ideas := Trip.StartIdeas();
       Lines := Trip.StartLines();
+      NextIdea := 5;
       NextLine := 5;
-      Packed := [true, false, false];
     end with;
   end case;
 end function;

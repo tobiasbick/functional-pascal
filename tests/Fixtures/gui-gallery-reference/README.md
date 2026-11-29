@@ -15,6 +15,13 @@ These light-theme references come from the upstream component screenshots at [CU
 | ratio-label | [ratio-slider.png](https://github.com/yappologistic/CUI/blob/e0124eaef2a41f07c7d6f22aed9af48314f1b3f3/docs/images/components/ratio-slider.png) | 27, 30, 100, 85 |
 | palette-boundary | [palette-strip.png](https://github.com/yappologistic/CUI/blob/e0124eaef2a41f07c7d6f22aed9af48314f1b3f3/docs/images/components/palette-strip.png) | 125, 67, 155, 110 |
 
-The [gallery test](../../Fpas.Ui.Gui.Cui.Tests/Packaging/GalleryReferenceTests.cs) compares each crop at fixed coordinates in the corresponding FPAS viewport at scale 1. The error is the average of the largest channel difference per pixel, on a scale from 0 to 255. Each crop has an allowance for rasterization differences. On the Linux software and OpenGL captures, replacing the crop with solid white or translating the crop three logical pixels along either axis exceeds its allowance.
+The `board-note` crop uses the light Canvas and bars page at [CUI `40a53ba`](https://github.com/yappologistic/CUI/commit/40a53bae23d054a6da7cb52d179bce64fed4d4c5).
+Run `cui_screenshots <output-directory> 28 1` and crop `more-canvas-and-bars-light.png` at `361, 1195, 474, 1207`.
+
+The [gallery test](../../Fpas.Ui.Gui.Cui.Tests/Packaging/GalleryReferenceTests.cs) compares each crop at fixed coordinates in the corresponding FPAS viewport at scale 1.
+The error is the average of the largest channel difference per pixel, on a scale from 0 to 255.
+Each crop has an allowance for rasterization differences.
+On Linux, a solid white crop or a three-pixel shift exceeds the allowance for
+the component references under both renderers.
 
 The original screenshots are distributed with CUI. [CUI license](../../../third-party/cui/LICENSE-CUI.txt)

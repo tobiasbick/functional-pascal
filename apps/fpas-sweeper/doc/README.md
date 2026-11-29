@@ -41,6 +41,9 @@ ends or resets. A flag placed before the first reveal leaves the clock at zero.
 dimensions, actions and appearance. Native metric tiles display the round
 clock and estimated mines left. CUI sizes the board beside the settings pane.
 
+On Windows, drag the title bar to move the window. On Linux, the desktop
+draws the system title bar.
+
 [BoardView.fpas](../src/FpasSweeper/BoardView.fpas) paints the tiles with native
 theme colors and CUI glyphs. The board uses the same grid geometry for painting
 and pointer input. The canvas sends reveal on a left click and toggles a flag

@@ -62,6 +62,8 @@ public type Model = record
   public Ideas: array of Trip.Idea := Trip.StartIdeas();
   // Lines on the trip board.
   public Lines: array of Trip.Line := Trip.StartLines();
+  // Next free idea identity.
+  public NextIdea: int := 5;
   // Next free line identity.
   public NextLine: int := 5;
   // Trip board pan and zoom.

@@ -61,6 +61,7 @@ the local SDK first using the [development workflow](../docs/build/development.m
 | [Native CUI painting](ui/gui/painting/README.md) | Scoped drawing, Unicode measurement, cached images, fonts and theme metrics |
 | [Native desktop commands](ui/gui/desktop-commands/README.md) | File/folder dialogs, close decisions, title updates and frame requests |
 | [Editor commands and shortcuts](ui/gui/editor-commands/README.md) | Native editor navigation/find/marks, application bindings and optional widget labels/images |
+| [Title bar](ui/gui/title-bar/README.md) | App-drawn title bar with a sidebar segment, window buttons and the native Windows frame |
 | [TUI gallery](ui/tui/gallery/README.md) | Scrollable navigation, text and progress previews, themes and headless control |
 
 ## Related documentation

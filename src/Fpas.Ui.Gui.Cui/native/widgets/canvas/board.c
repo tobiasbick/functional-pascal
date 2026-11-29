@@ -84,13 +84,13 @@ int fpas_cui_board_link(cui_ctx *ui, int link, int from, int to, const fpas_boar
     const char *label = o->label ? o->label : "";
     if (o->editable) {
         fpas_board_label *state = fpas_board_label_state(ui, link);
-        const uint32_t model = cui__hash_str(label, 0xB0A2Du) | 1u;
+        const uint32_t model = cui__hash_str(label, 0xB0A2Du ^ (uint32_t)o->max_label_utf8_bytes) | 1u;
         if (state->model != model) {
             snprintf(state->text, sizeof state->text, "%s", label);
             state->model = model;
         }
         options.label_edit = state->text;
-        options.label_cap = sizeof state->text;
+        options.label_cap = (size_t)o->max_label_utf8_bytes + 1;
     } else if (*label) {
         options.label = cui__frame_strdup(ui, label, -1);
     }

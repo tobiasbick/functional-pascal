@@ -35,8 +35,10 @@ public sealed record CuiBoardItemOptions(int Tone = 0, CuiChartColor Fill = defa
 /// <param name="Width">Points at 100%; zero for 1.5.</param>
 /// <param name="Color">Line color from the theme or RGBA; automatic uses the tone.</param>
 /// <param name="Tone">Native tone ordinal; neutral uses the strong border color.</param>
+/// <param name="MaxLabelUtf8Bytes">Maximum editable label length, from one through 255 UTF-8 bytes.</param>
 public sealed record CuiBoardLinkOptions(int Path = 0, int Dash = 0, int StartCap = 0, int EndCap = 0,
-    string? Label = null, bool EditableLabel = false, float Width = 0, CuiChartColor Color = default, int Tone = 0);
+    string? Label = null, bool EditableLabel = false, float Width = 0, CuiChartColor Color = default, int Tone = 0,
+    int MaxLabelUtf8Bytes = 255);
 
 /// <summary>What a board reports; read each kind right after <see cref="CuiWindow.BeginBoard"/>.</summary>
 public enum CuiBoardEventKind

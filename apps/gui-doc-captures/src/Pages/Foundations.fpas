@@ -99,6 +99,11 @@ begin
   end for;
 
   Regions.Shot(Session, Output, 'window-actions', 'desktop-maximize', 'desktop-placement');
+  // The example's body below the 40-point bars is fixed at 110 points.
+  Regions.Capture(
+    Session, Output, 'title-bar', new Regions.Insets(Bottom := 110),
+    'desktop-title-side', 'desktop-title-main'
+  );
 end procedure;
 
 procedure CaptureLayout(Session: Gui.Session of Gallery.Msg; Output: string);

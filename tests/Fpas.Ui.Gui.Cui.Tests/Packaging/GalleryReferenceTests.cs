@@ -16,6 +16,7 @@ internal static class GalleryReferenceTests
         new(".text-fields", 1000, 760, "input-search", 626, 322, 35, 42, 7),
         new("-canvas-1100", 1100, 1700, "format-color", 280, 354, 65, 49, 3),
         new("-canvas-1100", 1100, 1700, "canvas-tools", 998, 736, 54, 119, 3),
+        new("-board", 1240, 1500, "board-note", 361, 1195, 113, 12, 3),
         new("-creative-1100", 1100, 1700, "ratio-label", 280, 355, 73, 55, 6),
         new("-creative-1100", 1100, 1700, "palette-boundary", 421, 889, 30, 43, 5),
     ];

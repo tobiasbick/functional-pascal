@@ -129,9 +129,17 @@ tests. After an explicit yes, push the branch to the fork and run
    regression test.
 3. Draft one reply for each finding: name the fixing commit, or explain why
    the finding does not apply.
-4. Add each new, general lesson to the matching section of the
-   [checklist](../../../docs/future/cui-checklist.md). Do not add notes that
-   apply to one pull request only.
+4. Update FPAS for every CodeRabbit finding that applies, before you reply.
+   - If the finding concerns the code, the tests or the documentation, add a
+     point to the matching section of the
+     [checklist](../../../docs/future/cui-checklist.md), or sharpen the point
+     that should have caught it.
+   - If the finding concerns the issue, the description or the workflow,
+     change this skill.
+   - Write each change as a general rule that catches the same problem in the
+     next pull request. Do not name the pull request or the widget.
+   - If the finding does not apply, change nothing.
+5. Commit the checklist and skill changes to FPAS `main` and push.
 
 **Gate:** Ask before you push fixes or post replies.
 

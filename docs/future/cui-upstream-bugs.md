@@ -7,8 +7,12 @@ Keep the identifiers stable.
 
 ## CUI-024 — Long tooltips can end in incomplete UTF-8
 
-At CUI revision `6864776`, the tooltip copies at most 255 bytes from its text.
-The byte limit can cut a character that uses more than one byte.
+At CUI revision `0b8113f`, the tooltip copies at most 255 bytes from its text.
+The byte limit can cut a character that uses more than one byte. CUI decodes
+each remaining byte as U+FFFD. The bundled fonts have no glyph for U+FFFD, so
+the cut is visible only with a fallback font that has one, such as Segoe UI.
+
+Upstream: [issue #180](https://github.com/yappologistic/CUI/issues/180).
 
 The [FPAS tooltip](../ui/gui/overlays/tooltip.md) checks the UTF-8 length
 before rendering. The same limit applies to button tooltip text and its

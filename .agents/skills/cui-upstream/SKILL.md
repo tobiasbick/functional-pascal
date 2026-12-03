@@ -27,6 +27,9 @@ workaround. Follow [AGENTS.md](../../../AGENTS.md) and write Markdown with the
 - Ask the user before each post whether they read and checked the text, and
   whether they tested anything themselves. Fill in `Human review` and the test
   evidence from the answer. Never assume either.
+- Post everything with the `gh` CLI under the user's account. Start each
+  issue, pull request and comment with the disclosure block from the upstream
+  contributing guide.
 - Take the issue form and the pull request template from upstream `master`
   each time. Do not copy the layout from an earlier issue or from FPAS files.
 - Omit the downstream project's name, local paths and machine names from
@@ -127,8 +130,8 @@ tests. After an explicit yes, push the branch to the fork and run
 2. Read each finding against the current head commit. Verify the finding in
    the code or with a small reproduction. Fix the valid findings with a
    regression test.
-3. Draft one reply for each finding: name the fixing commit, or explain why
-   the finding does not apply.
+3. Draft one reply for each finding in `.temp-data/cui-NNN/`: name the fixing
+   commit, or explain why the finding does not apply.
 4. Update FPAS for every CodeRabbit finding that applies, before you reply.
    - If the finding concerns the code, the tests or the documentation, add a
      point to the matching section of the
@@ -141,16 +144,24 @@ tests. After an explicit yes, push the branch to the fork and run
    - If the finding does not apply, change nothing.
 5. Commit the checklist and skill changes to FPAS `main` and push.
 
-**Gate:** Ask before you push fixes or post replies.
+**Gate:** Ask before you push fixes or post replies. Post each approved reply
+in its review thread with
+`gh api -X POST repos/yappologistic/CUI/pulls/<N>/comments/<comment-id>/replies -F body=@<file>`.
 
 ## 7. Close out after the merge
 
 1. Check that every commit of the pull request is on `upstream/master`.
    Compare `git patch-id --stable` output and ignore `CHANGELOG.md` hunks.
 2. Rebuild the reproduction against `upstream/master` and confirm the fix.
-3. Draft a confirmation with the tested commit and the verified behavior.
-   Post confirmations through the ChatGPT Codex Connector. If your tool cannot
-   post through the connector, give the text to the user.
+3. Write `.temp-data/cui-NNN/confirm.md`. Name the tested commit, the
+   platform, the compiler and the verified behavior. Paste the reproduction
+   output verbatim. If you removed a local workaround, say so without the
+   downstream project's name.
+
+**Gate:** Show the draft and ask about human review and own tests. After an
+explicit yes, post it with
+`gh issue comment <N> -R yappologistic/CUI --body-file .temp-data/cui-NNN/confirm.md`.
+
 4. Close our pull request only if it is still open and all its commits are
    on `master`. Then delete its branches in the checkout and in the fork.
 5. Update the vendored snapshot as

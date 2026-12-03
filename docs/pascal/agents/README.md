@@ -75,6 +75,6 @@ Save as UTF-8 `AgentStart.fpas`, then use `fpas check AgentStart.fpas` and
 | Build, test, refactor, inspect APIs, debug, profile, or publish | [CLI](cli.md) |
 | Change the compiler or run repository tests | [Development workflows](tools.md) |
 | Update examples, check links, or verify the token budget | [Maintenance](maintenance.md) |
-| Change CUI integration or prepare an upstream contribution | [CUI workflow](../../cui-contributions.md) |
+| Report, fix or track a CUI defect upstream | [cui-upstream skill](../../../.agents/skills/cui-upstream/SKILL.md) |
 
 Check implementation status before using a feature from a proposal.

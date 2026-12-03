@@ -1,8 +1,9 @@
 # CUI pull request checklist
 
 Work through this list before you open or update a CUI pull request. The
-points come from CodeRabbit reviews of our earlier pull requests. Follow the
-[contribution workflow](../cui-contributions.md) for approval and publishing.
+points come from CodeRabbit reviews of our earlier pull requests. The
+[cui-upstream skill](../../.agents/skills/cui-upstream/SKILL.md) adds new
+points after each review and controls approval and publishing.
 
 ## Description and checks
 

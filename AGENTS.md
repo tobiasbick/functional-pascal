@@ -57,10 +57,8 @@ the topics needed for the task.
 
 ## CUI contributions
 
-- Follow the CUI workflow in the agent reference. Identify whether a defect or
-  gap belongs to CUI or its FPAS integration.
-- Ask whether to open an upstream issue and prepare a fix. Get explicit approval
-  before publishing an issue or pull request.
+- Use the `cui-upstream` skill to report, fix and track CUI defects upstream.
+  The skill stops for approval before anything is published.
 
 ## Before every commit
 

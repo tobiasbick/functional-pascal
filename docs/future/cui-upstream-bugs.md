@@ -24,11 +24,14 @@ a complete character and preserves the source URL.
 
 ## CUI-025 — A close call inside its popover scope can leave it open
 
-At CUI revision `6864776`, the gallery calls `cui_popover_close` from inside
-the Filters popover. The popover adds a scope to the ID stack. The close call
-looks up a different ID in that scope and leaves the original popover open.
-A direct check confirms that the same call closes the popover after the scope ends.
-The Smart inputs sample also appends an emoji and leaves its popover open.
+At CUI revision `0b8113f`, the popover example in the CUI documentation calls
+`cui_popover_close` from inside the popover block. The popover adds a scope to
+the ID stack. The close call looks up a different ID in that scope and leaves
+the popover open. Inside the block, `cui_popover_is_open` also reports the open
+popover as closed. The same call closes the popover after the scope ends. The
+gallery Filters popover and the Smart inputs emoji popover use the same call.
+
+Upstream: [issue #182](https://github.com/yappologistic/CUI/issues/182).
 
 In the [FPAS example](../ui/gui/overlays/popover.md), Apply sets the popover
 visibility in the application model and closes the native panel.

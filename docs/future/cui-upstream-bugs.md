@@ -31,7 +31,7 @@ the popover open. Inside the block, `cui_popover_is_open` also reports the open
 popover as closed. The same call closes the popover after the scope ends. The
 gallery Filters popover and the Smart inputs emoji popover use the same call.
 
-Upstream: [issue #182](https://github.com/yappologistic/CUI/issues/182).
+Upstream: [issue #182](https://github.com/yappologistic/CUI/issues/182), [pull request #183](https://github.com/yappologistic/CUI/pull/183).
 
 In the [FPAS example](../ui/gui/overlays/popover.md), Apply sets the popover
 visibility in the application model and closes the native panel.

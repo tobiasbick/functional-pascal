@@ -83,6 +83,8 @@ points after each review and controls approval and publishing.
 - When a lookup falls back to an outer scope or to another object, keep every
   path that creates a new entry in the current scope. Test a new entry whose
   name matches the fallback target.
+- Document which candidate a lookup prefers when several match, including a
+  closed or inactive entry, and what the caller then observes. Test that case.
 
 ## Platform and window geometry
 

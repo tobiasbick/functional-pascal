@@ -78,6 +78,12 @@ points after each review and controls approval and publishing.
 - Copy every platform callback when you merge platform interfaces, including
   new hooks.
 
+## Names and scopes
+
+- When a lookup falls back to an outer scope or to another object, keep every
+  path that creates a new entry in the current scope. Test a new entry whose
+  name matches the fallback target.
+
 ## Platform and window geometry
 
 - Use the DPI of the target monitor. On Win32, use `AdjustWindowRectExForDpi`.
@@ -117,6 +123,9 @@ points after each review and controls approval and publishing.
 - Test each behavior in its own case. For example, test reopening maximized
   separately from a later explicit maximize.
 - Add a regression test for each edge case that a review finds.
+- Make each call under test in the scope that the test case names, for example
+  inside a nested block before the block ends. Check that the test fails with
+  a simpler implementation that handles only the outer case.
 
 ## Documentation and examples
 

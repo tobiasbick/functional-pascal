@@ -126,7 +126,9 @@ tests. After an explicit yes, push the branch to the fork and run
 
 1. Read the review comments with
    `gh api repos/yappologistic/CUI/pulls/<N>/comments` and the reviews with
-   `gh pr view <N> -R yappologistic/CUI --comments`.
+   `gh api repos/yappologistic/CUI/pulls/<N>/reviews`. CodeRabbit puts
+   nitpicks and findings outside the diff only in the review body, without a
+   thread.
 2. Read each finding against the current head commit. Verify the finding in
    the code or with a small reproduction. Fix the valid findings with a
    regression test.
@@ -144,9 +146,13 @@ tests. After an explicit yes, push the branch to the fork and run
    - If the finding does not apply, change nothing.
 5. Commit the checklist and skill changes to FPAS `main` and push.
 
-**Gate:** Ask before you push fixes or post replies. Post each approved reply
-in its review thread with
+**Gate:** Ask before you push fixes, post replies or change the pull request
+description. Post each approved reply in its review thread with
 `gh api -X POST repos/yappologistic/CUI/pulls/<N>/comments/<comment-id>/replies -F body=@<file>`.
+Answer findings without a thread in one pull request comment with
+`gh pr comment <N> -R yappologistic/CUI --body-file <file>`. Update the
+description with `gh pr edit <N> -R yappologistic/CUI --body-file <file>`
+when the change or the tested commit changes.
 
 ## 7. Close out after the merge
 

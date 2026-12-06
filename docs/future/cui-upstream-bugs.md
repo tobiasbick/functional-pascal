@@ -3,41 +3,6 @@
 The `CUI-NNN` identifiers are local references used by the FPAS adapters.
 Keep the identifiers stable.
 
-<a id="cui-024"></a>
-
-## CUI-024 — Long tooltips can end in incomplete UTF-8
-
-At CUI revision `0b8113f`, the tooltip copies at most 255 bytes from its text.
-The byte limit can cut a character that uses more than one byte. CUI decodes
-each remaining byte as U+FFFD. The bundled fonts have no glyph for U+FFFD, so
-the cut is visible only with a fallback font that has one, such as Segoe UI.
-
-Upstream: [issue #180](https://github.com/yappologistic/CUI/issues/180), [pull request #181](https://github.com/yappologistic/CUI/pull/181).
-
-The [FPAS tooltip](../ui/gui/overlays/tooltip.md) checks the UTF-8 length
-before rendering. The same limit applies to button tooltip text and its
-shortcut caption together.
-The [FPAS source list](../ui/gui/ai/source-list.md) ends the URL tooltip at
-a complete character and preserves the source URL.
-
-<a id="cui-025"></a>
-
-## CUI-025 — A close call inside its popover scope can leave it open
-
-At CUI revision `0b8113f`, the popover example in the CUI documentation calls
-`cui_popover_close` from inside the popover block. The popover adds a scope to
-the ID stack. The close call looks up a different ID in that scope and leaves
-the popover open. Inside the block, `cui_popover_is_open` also reports the open
-popover as closed. The same call closes the popover after the scope ends. The
-gallery Filters popover and the Smart inputs emoji popover use the same call.
-
-Upstream: [issue #182](https://github.com/yappologistic/CUI/issues/182), [pull request #183](https://github.com/yappologistic/CUI/pull/183).
-
-In the [FPAS example](../ui/gui/overlays/popover.md), Apply sets the popover
-visibility in the application model and closes the native panel.
-The [FPAS emoji picker example](../ui/gui/smart-inputs/emoji-picker.md) sets
-visibility in the model when it inserts an emoji.
-
 <a id="cui-026"></a>
 
 ## CUI-026 — A narrow progress fill can extend beyond its track
@@ -687,16 +652,6 @@ At CUI revision `6864776`, a ring that has no space to draw can still
 receive pointer input inside the chart. The
 [FPAS activity rings](../ui/gui/more-charts/activity-rings.md) give pointer
 input to visible rings. The legend can still activate the listed goals.
-
-<a id="cui-095"></a>
-
-## CUI-095 — Keyboard focus can replace the candlestick plot
-
-At CUI revision `6864776`, a keyboard focus ring replaces the chart's
-paint operation. The focus ring remains visible while the plot and its
-crosshair disappear. The
-[FPAS candlestick chart](../ui/gui/more-charts/candlestick.md) paints the
-native plot and then draws the focus ring.
 
 <a id="cui-096"></a>
 
@@ -1476,15 +1431,6 @@ caption with its icon. Its automatically generated tooltip can include the
 caption's `###` identity suffix. The
 [FPAS status bar](../ui/gui/app-chrome/status-bar.md) supplies the visible
 caption as the tooltip.
-
-<a id="cui-176"></a>
-
-## CUI-176 — A full clip stack can drop the parent canvas clip
-
-At CUI revision `6864776`, CUI ignores a clip push when the stack is full.
-A matching pop can then remove a valid outer clip, so drawing can extend
-past the canvas. [FPAS canvas painting](../ui/gui/canvas-and-bars/painting.md)
-checks capacity before adding a clip and pops only the clips it accepts.
 
 <a id="cui-177"></a>
 

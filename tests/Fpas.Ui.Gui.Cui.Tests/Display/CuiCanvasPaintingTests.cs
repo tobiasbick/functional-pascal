@@ -130,9 +130,9 @@ public sealed class CuiCanvasPaintingTests
         Assert.Throws<InvalidOperationException>(window.Present);
         Canvas(p =>
         {
-            for (int depth = 0; depth < 64; depth++) p.PushClip(0, 0, 20, 20);
+            for (int depth = 0; depth < 70; depth++) p.PushClip(0, 0, 20, 20);
         });
-        Assert.Throws<InvalidOperationException>(window.Present);
+        window.Present();
         Canvas(p => p.Circle(float.NaN, 0, 1, uint.MaxValue));
         Assert.Throws<ArgumentException>(window.Present);
         Canvas(p => p.Text(0, 0, "Recovered", 0, 13, uint.MaxValue));

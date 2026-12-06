@@ -330,8 +330,7 @@ public sealed class CuiCanvasPainter
         Check(); Distance(width); Distance(height);
         if (!float.IsFinite(x)) throw new ArgumentOutOfRangeException(nameof(x));
         if (!float.IsFinite(y)) throw new ArgumentOutOfRangeException(nameof(y));
-        if (NativeMethods.CanvasPushClip(context, area.X + x, area.Y + y, width, height) == 0)
-            throw new InvalidOperationException("The native clip stack is full.");
+        NativeMethods.CanvasPushClip(context, area.X + x, area.Y + y, width, height);
         clips++;
     }
 

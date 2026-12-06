@@ -104,11 +104,9 @@ CUI_API void fpas_cui_canvas_primitive(cui_ctx *ui, int kind, float x, float y, 
     else if (kind == 9) cui_draw_emoji(ui, text, -1, (cui_rect){p.x,p.y,v[2],v[3]});
 }
 
-/** CUI-176 (docs/future/cui-upstream-bugs.md#cui-176): count only accepted clips during unwind. */
-int fpas_cui_canvas_push_clip(cui_ctx *ui, float x, float y, float width, float height) {
-    const int depth = ui->dl.clip_depth;
+/** Intersects the current clip with a window rectangle. Past CUI's capacity, the deepest clip stays. */
+void fpas_cui_canvas_push_clip(cui_ctx *ui, float x, float y, float width, float height) {
     cui_push_clip(ui, (cui_rect){x, y, width, height});
-    return ui->dl.clip_depth > depth;
 }
 
 CUI_API void fpas_cui_canvas_points(cui_ctx *ui, float x, float y, const cui_vec2 *p, int count,

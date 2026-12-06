@@ -122,6 +122,7 @@ int cui__utf8_decode(const char *s, int len, uint32_t *cp);   /* returns bytes c
 int cui__utf8_encode(uint32_t cp, char *out);
 int cui__utf8_prev(const char *s, int pos);
 int cui__utf8_next(const char *s, int len, int pos);
+int cui__utf8_cut(const char *s, int len, int max);           /* at most max bytes, whole characters */
 int cui__display_len(const char *label);                      /* length before "##" */
 static inline int cui__ascii_lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 bool cui__contains_ci(const char *hay, const char *needle);   /* ASCII case-insensitive substring; an empty needle matches */
@@ -129,6 +130,7 @@ bool cui__contains_ci(const char *hay, const char *needle);   /* ASCII case-inse
 /* ---- hashing ---- */
 uint32_t cui__hash(const void *data, size_t len, uint32_t seed);
 uint32_t cui__hash_str(const char *s, uint32_t seed);
+cui_id cui__make_id_at(cui_ctx *ui, const char *str, int depth);   /* cui_make_id in the scope at ID stack depth `depth` */
 
 /* ---- animation ---- */
 typedef struct cui_spring { float x, v; } cui_spring;
@@ -181,6 +183,16 @@ typedef struct cui_text_layout_line { int start, end; float width; } cui_text_la
 bool cui__text_needs_shaping(cui_ctx *ui, const char *text, int len);
 void cui__text_intrinsics(cui_ctx *ui, cui_font font, float size, const char *text, int len,
                            bool tabular, float *preferred, float *minimum);
+bool cui__text_has_rtl(const char *text, int len);   /* RTL or joiner characters, whatever text_unshaped says */
+/* A shaped single line cut into caret cells: one per grapheme (a code point and the marks and joiners
+ * after it), in logical order, each with the visual box it covers (x from the line's left edge) and its
+ * bidi level. The cells of a ligature share the ligature's box. base is 1 for a right-to-left line.
+ * The pure functions of this model (cui__el_*) are in the text editing section; offsets are bytes. */
+typedef struct { int a, b; float l, r; uint8_t level; } cui_edit_cell;
+typedef struct { int n, len, base; float width; cui_edit_cell *cell; } cui_edit_line;
+typedef struct { float l, r; } cui_edit_span;
+/* Fills out for text[0,len) shaped with the given base direction (0 or 1); false when it cannot be shaped. */
+bool cui__edit_line(cui_ctx *ui, cui_font font, float size, const char *text, int len, int base, cui_edit_line *out);
 #endif
 /* Glyph metrics for layout, in points. */
 float cui__font_line_height(cui_ctx *ui, cui_font font, float size);
@@ -215,6 +227,7 @@ typedef struct cui_draw_list {
     uint32_t *idx; int idx_count, idx_cap;
     cui_draw_cmd *cmd; int cmd_count, cmd_cap;
     cui_rect clip_stack[64]; int clip_depth;
+    int clip_overflow;   /* pushes past the stack's capacity: their pops must not pop a parent */
     cui_xform xform_stack[32]; int xform_depth;
     cui_texture cur_tex;
 } cui_draw_list;
@@ -422,6 +435,9 @@ typedef struct cui_state_entry {
     uint64_t last_frame;
     cui_rect rect;             /* rect from the previous frame */
     bool has_rect;
+#ifdef CUI_TEXT_SHAPING
+    bool rtl;                  /* its resolved direction, for text fields */
+#endif
     size_t size;
     void *data;
     void (*dtor)(cui_ctx *ui, void *data);   /* frees memory owned by data */
@@ -429,6 +445,9 @@ typedef struct cui_state_entry {
 } cui_state_entry;
 
 cui_state_entry *cui__state_entry(cui_ctx *ui, cui_id id);
+#ifdef CUI_TEXT_SHAPING
+bool cui__prev_rtl(cui_ctx *ui, cui_id id);   /* the direction id's node resolved to last frame */
+#endif
 float cui__hover_fade(cui_ctx *ui, cui_id id, bool on, float duration);   /* a 0..1 fade that keeps state only while above zero */
 void *cui__state_lazy(cui_ctx *ui, cui_id id, size_t size, bool want);   /* state only once wanted: NULL while untouched */
 void cui__state_set_dtor(cui_ctx *ui, cui_id id, void (*dtor)(cui_ctx *ui, void *data));
@@ -513,7 +532,13 @@ typedef struct cui_toast_item {
 } cui_toast_item;
 
 /* Scope stacks used while building one frame (kept per context). */
-typedef struct cui__popup_build { cui_id id; bool disabled_pushed; bool menu; int item_index; } cui__popup_build;
+typedef struct cui__popup_build {
+    cui_id id;
+    bool disabled_pushed;
+    bool menu;
+    int item_index;
+    int id_depth;   /* the ID stack depth around the popup, where its name became its id */
+} cui__popup_build;
 typedef struct cui__modal_build { cui_id id; bool disabled_pushed; } cui__modal_build;
 typedef struct cui__vlist_build { int count; float row_h; int first; } cui__vlist_build;
 
@@ -564,6 +589,8 @@ struct cui_ctx {
     int auto_counter[CUI_ID_STACK];
     int disabled_depth;
     bool disabled_stack[32]; int disabled_n;
+    bool click_on_press;
+    bool click_on_press_stack[32]; int click_on_press_n;
 
     /* state store (open addressing over chained entries) */
     cui_state_entry *states; int state_count, state_cap;
@@ -576,6 +603,7 @@ struct cui_ctx {
     cui_id hot, hot_layer;          /* topmost interactive item under the mouse */
     cui_id scroll_target;           /* topmost scroll area under the mouse */
     cui_id active;                  /* item being pressed/dragged */
+    bool active_clicked;            /* active press already fired r.clicked */
     cui_id focus;                   /* keyboard focus */
     bool focus_visible;             /* focus came from the keyboard */
     cui_id focus_next_request;
@@ -801,6 +829,13 @@ int cui__initials(const char *name, char *out);   /* up to two initials of a nam
 bool cui__toolbar_reserve(cui_ctx *ui, float w);
 int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_input_opts *o, bool multiline, int style, const char *trailing_icon_default);
 int cui__edit_lines(cui_ctx *ui, cui_font f, float size, const char *buf, int len, float width, bool password, cui_text_layout_line **out);   /* wrapped lines of an edit buffer, masked ones by code point */
+#ifdef CUI_TEXT_SHAPING
+/* the caret model of a right-to-left or mixed single line (cui_edit_line, cui_text.c), implemented in cui_textedit.c */
+float cui__el_caret_x(const cui_edit_line *L, int pos);       /* x of the caret at byte offset pos */
+int cui__el_hit(const cui_edit_line *L, float x);             /* byte offset of the caret nearest x */
+int cui__el_step(const cui_edit_line *L, int pos, int dir);   /* one grapheme forward (dir > 0) or back, in logical order */
+int cui__el_spans(const cui_edit_line *L, int s0, int s1, cui_edit_span *out, int cap);   /* boxes of [s0,s1), touching ones merged, left to right */
+#endif
 void cui__label_text(cui_ctx *ui, const char *label, cui_font font, float size, cui_color color);
 void cui__icon_node(cui_ctx *ui, const char *icon, float size, cui_color color);
 void cui__field_label(cui_ctx *ui, const char *label);
@@ -8699,9 +8734,11 @@ static bool cui__json_view_ex_body(cui_ctx *ui, const char *id_str, const char *
     int outer = cui__node_new(ui, id);
     cui_node *on = &ui->nodes[outer];
     on->w = CUI_FILL;
-    on->radius = CUI_CORNERS(ui->theme.radius_control);
-    on->bg = ui->mode == CUI_THEME_DARK ? cui_mix(CUI_C(ui, SURFACE), CUI_C(ui, BACKGROUND), 0.4f) : CUI_C(ui, SURFACE_MUTED);
-    on->border = 1; on->border_color = CUI_C(ui, BORDER);
+    if (!o->plain) {   /* plain: the app draws what is behind the tree */
+        on->radius = CUI_CORNERS(ui->theme.radius_control);
+        on->bg = ui->mode == CUI_THEME_DARK ? cui_mix(CUI_C(ui, SURFACE), CUI_C(ui, BACKGROUND), 0.4f) : CUI_C(ui, SURFACE_MUTED);
+        on->border = 1; on->border_color = CUI_C(ui, BORDER);
+    }
     on->flags |= CUI_NF_CLIP;   /* the outline is drawn over the title bar */
     cui__open(ui, outer);
     cui_box sb;
@@ -10081,6 +10118,15 @@ int cui__utf8_next(const char *s, int len, int pos) {
     return pos;
 }
 
+/** The length of the first len bytes of s cut to at most max bytes, ending before a
+ * character that would not fit whole. s must hold more than max bytes when len > max. */
+int cui__utf8_cut(const char *s, int len, int max) {
+    if (len <= max) return len;
+    int n = max;
+    while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) n--;
+    return n;
+}
+
 int cui__display_len(const char *label) {
     if (!label) return 0;
     const char *p = strstr(label, "##");
@@ -10302,6 +10348,13 @@ cui_rect cui__prev_rect(cui_ctx *ui, cui_id id) {
     return r;
 }
 
+#ifdef CUI_TEXT_SHAPING
+bool cui__prev_rtl(cui_ctx *ui, cui_id id) {
+    cui_state_entry *e = cui__state_find(ui, id);
+    return e && e->has_rect && e->rtl;
+}
+#endif
+
 bool cui__has_prev_rect(cui_ctx *ui, cui_id id) {
     cui_state_entry *e = cui__state_find(ui, id);
     return e && e->has_rect;
@@ -10347,11 +10400,17 @@ static void cui__state_gc(cui_ctx *ui) {
 /* Identity                                                                 */
 /* ------------------------------------------------------------------------ */
 
-static cui_id cui__seed(cui_ctx *ui) { return ui->id_depth ? ui->id_stack[ui->id_depth - 1] : 0x9E3779B9u; }
+/** The seed of the id scope that was current while the ID stack was depth entries deep. */
+static cui_id cui__seed_at(cui_ctx *ui, int depth) { return depth > 0 ? ui->id_stack[depth - 1] : 0x9E3779B9u; }
+static cui_id cui__seed(cui_ctx *ui) { return cui__seed_at(ui, ui->id_depth); }
 
-cui_id cui_make_id(cui_ctx *ui, const char *str) {
+cui_id cui_make_id(cui_ctx *ui, const char *str) { return cui__make_id_at(ui, str, ui->id_depth); }
+
+/** The id cui_make_id gave str while the ID stack was depth entries deep. depth is at most
+ * the current depth. */
+cui_id cui__make_id_at(cui_ctx *ui, const char *str, int depth) {
     const char *keep = str ? strstr(str, "###") : NULL;   /* "Label###id": the id ignores the visible part */
-    return cui__hash_str(keep ? keep : str, cui__seed(ui));
+    return cui__hash_str(keep ? keep : str, cui__seed_at(ui, depth));
 }
 
 void cui_push_id(cui_ctx *ui, const char *str) {
@@ -10378,6 +10437,16 @@ void cui_push_disabled(cui_ctx *ui, bool d) {
 }
 void cui_pop_disabled(cui_ctx *ui) {
     if (ui->disabled_n > 0 && ui->disabled_stack[--ui->disabled_n]) ui->disabled_depth--;
+}
+void cui_set_click_on_press(cui_ctx *ui, bool enabled) { ui->click_on_press = enabled; }
+bool cui_is_click_on_press(cui_ctx *ui) {
+    return ui->click_on_press_n > 0 ? ui->click_on_press_stack[ui->click_on_press_n - 1] : ui->click_on_press;
+}
+void cui_push_click_on_press(cui_ctx *ui, bool enabled) {
+    if (ui->click_on_press_n < 32) ui->click_on_press_stack[ui->click_on_press_n++] = enabled;
+}
+void cui_pop_click_on_press(cui_ctx *ui) {
+    if (ui->click_on_press_n > 0) ui->click_on_press_n--;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -10699,7 +10768,9 @@ static void cui__compute_hot(cui_ctx *ui) {
     /* the wheel goes to the innermost scroll area that can move that way, so a
      * sideways strip (tabs, a board) inside a page does not swallow the page scroll */
     bool shift = (ui->mods & CUI_MOD_SHIFT) != 0;
-    bool want_x = ui->scroll_dx != 0 || (shift && ui->scroll_dy != 0);
+    /* by the larger axis: a trackpad's vertical swipe drifts a little sideways, and that drift
+     * must not hand the swipe to a code block or other sideways strip under the pointer */
+    bool want_x = (ui->scroll_dx != 0 && fabsf(ui->scroll_dx) >= fabsf(ui->scroll_dy)) || (shift && ui->scroll_dy != 0);
     bool want_y = ui->scroll_dy != 0 && !want_x;
     uint32_t wheel = !shift && ui->scroll_dy != 0
         ? (ui->scroll_dy > 0 ? CUI_HIT_WHEEL_UP : CUI_HIT_WHEEL_DOWN) : 0;
@@ -10844,7 +10915,7 @@ cui_interact cui__interact(cui_ctx *ui, cui_id id, int flags) {
     memset(&r, 0, sizeof r);
     if (cui_is_disabled(ui)) {
         if (ui->focus == id) ui->focus = 0;
-        if (ui->active == id) ui->active = 0;
+        if (ui->active == id) { ui->active = 0; ui->active_clicked = false; }
         return r;
     }
     if (flags & CUI_IF_FOCUSABLE) {
@@ -10857,19 +10928,25 @@ cui_interact cui__interact(cui_ctx *ui, cui_id id, int flags) {
         if (ui->focus_next_request == id) { ui->focus = id; ui->focus_next_request = 0; }
     }
     bool hovered = ui->hot == id && (ui->active == 0 || ui->active == id);
+    bool click_on_press = cui_is_click_on_press(ui) && !(flags & CUI_IF_DRAG);
     r.hovered = hovered;
     if (hovered && ui->mpressed[CUI_MOUSE_LEFT]) {
         ui->active = id;
+        ui->active_clicked = false;
         if (flags & CUI_IF_FOCUSABLE) { ui->focus = id; ui->focus_visible = false; }
         else if (!(flags & CUI_IF_KEEP_FOCUS)) { ui->focus = 0; }
         if (ui->click_count >= 2) r.double_clicked = true;
+        if (click_on_press) {
+            r.clicked = true;
+            ui->active_clicked = true;
+        }
     }
     if (hovered && ui->mpressed[CUI_MOUSE_RIGHT]) r.right_clicked = true;
     r.active = ui->active == id;
     r.pressed = r.active && (ui->mdown[CUI_MOUSE_LEFT] || ui->mpressed[CUI_MOUSE_LEFT]) && (hovered || (flags & CUI_IF_DRAG));
     if (ui->active == id && ui->mreleased[CUI_MOUSE_LEFT]) {
         r.released = true;
-        if (hovered) r.clicked = true;
+        if (hovered && !ui->active_clicked) r.clicked = true;
     }
     r.focused = ui->focus == id;
     if (r.focused && (flags & CUI_IF_COMPONENT_INPUT)) ui->component_input.focus_owner = id;
@@ -10999,7 +11076,7 @@ void cui_begin_frame(cui_ctx *ui, float dt) {
     ui->focus_scope_depth = 0;
 
     cui__compute_hot(ui);
-    if (ui->active && !ui->mdown[0] && !ui->mreleased[0] && !ui->mpressed[0]) ui->active = 0;
+    if (ui->active && !ui->mdown[0] && !ui->mreleased[0] && !ui->mpressed[0]) { ui->active = 0; ui->active_clicked = false; }
 
     /* Tab navigation (uses last frame's focus order; stays inside an open modal).
      * Ctrl+Tab is left to the app: it switches documents, as in a browser. */
@@ -11020,6 +11097,7 @@ void cui_begin_frame(cui_ctx *ui, float dt) {
     ui->auto_counter[0] = 0;
     ui->disabled_depth = 0;
     ui->disabled_n = 0;
+    ui->click_on_press_n = 0;
     ui->layer_depth = 0;
     ui->current_layer = 0;
     ui->last_node = -1;
@@ -13754,9 +13832,11 @@ bool cui_table_begin_ex(cui_ctx *ui, const char *id_str, const cui_table_column 
     int wrap = cui__node_new(ui, id);
     cui_node *wn = &ui->nodes[wrap];
     wn->w = CUI_FILL; wn->self_align = CUI_ALIGN_STRETCH;
-    wn->border = 1; wn->border_color = CUI_C(ui, BORDER);
-    wn->radius = CUI_CORNERS(ui->theme.radius_control);
-    wn->bg = CUI_C(ui, SURFACE);
+    if (!o->plain) {   /* plain: the app draws what is behind the table */
+        wn->border = 1; wn->border_color = CUI_C(ui, BORDER);
+        wn->radius = CUI_CORNERS(ui->theme.radius_control);
+        wn->bg = CUI_C(ui, SURFACE);
+    }
     wn->flags |= CUI_NF_CLIP;
     if (o->height.kind) wn->h = o->height;
     cui__open(ui, wrap);
@@ -13771,7 +13851,7 @@ bool cui_table_begin_ex(cui_ctx *ui, const char *id_str, const cui_table_column 
     int xs = cui__scroll_begin_ex(ui, id ^ 0x7AB1E5u, &xb, true);
     ui->nodes[xs].flags &= ~(uint32_t)CUI_NF_SCROLL_Y;
     /* the edge with more columns past it fades, so a phone shows the table goes on */
-    ((cui_scroll_state *)cui_state(ui, id ^ 0x7AB1E5u, sizeof(cui_scroll_state)))->fade = ui->nodes[wrap].bg;
+    ((cui_scroll_state *)cui_state(ui, id ^ 0x7AB1E5u, sizeof(cui_scroll_state)))->fade = o->plain ? cui__backdrop(ui) : ui->nodes[wrap].bg;
     int content = cui__node_new(ui, 0);
     cui_node *ct = &ui->nodes[content];
     ct->pref_hint = min_w;
@@ -13786,7 +13866,7 @@ bool cui_table_begin_ex(cui_ctx *ui, const char *id_str, const cui_table_column 
     hn->pad[1] = hn->pad[3] = 8;
     hn->bg = CUI_C(ui, SURFACE_MUTED);
     hn->w = CUI_FILL;
-    hn->radius.tl = hn->radius.tr = ui->theme.radius_control - 1;
+    if (!o->plain) hn->radius.tl = hn->radius.tr = ui->theme.radius_control - 1;   /* inside the frame's corners */
     cui__open(ui, head);
     for (int k = 0; k < ncols; k++) {
         const cui_table_column *c = &cols[k];
@@ -17454,9 +17534,11 @@ cui_coverage_result cui_coverage_ex(cui_ctx *ui, const char *id_str, const cui_c
     cui_node *on = &ui->nodes[outer];
     on->w = o->width.kind ? o->width : CUI_FILL;
     on->h = o->height < 0 ? CUI_FILL : CUI_PX(o->height > 0 ? o->height : CUI_MIN(360.0f, CUI__COV_ROW * (nr + 1) + 4));
-    on->radius = CUI_CORNERS(ui->theme.radius_control);
-    on->border = 1; on->border_color = CUI_C(ui, BORDER);
-    on->bg = CUI_C(ui, SURFACE);
+    if (!o->plain) {   /* plain: the app draws what is behind the tree; the focus ring stays */
+        on->radius = CUI_CORNERS(ui->theme.radius_control);
+        on->border = 1; on->border_color = CUI_C(ui, BORDER);
+        on->bg = CUI_C(ui, SURFACE);
+    }
     on->flags |= CUI_NF_CLIP;
     cui__open(ui, outer);
     cui_push_id(ui, id_str);
@@ -21807,6 +21889,7 @@ void cui__draw_reset(cui_ctx *ui) {
     cui_draw_list *dl = &ui->dl;
     dl->vtx_count = dl->idx_count = dl->cmd_count = 0;
     dl->clip_depth = 1;
+    dl->clip_overflow = 0;
     cui_rect full = { 0, 0, ui->vw * ui->scale, ui->vh * ui->scale };
     dl->clip_stack[0] = full;
     dl->xform_depth = 1;
@@ -21852,10 +21935,15 @@ void cui_push_clip(cui_ctx *ui, cui_rect r) {
     float x0 = floorf(px.x), y0 = floorf(px.y), x1 = ceilf(px.x + px.w), y1 = ceilf(px.y + px.h);
     px.x = x0; px.y = y0; px.w = x1 - x0; px.h = y1 - y0;
     cui_rect cur = dl->clip_stack[dl->clip_depth - 1];
-    if (dl->clip_depth < 64) dl->clip_stack[dl->clip_depth++] = cui__rect_intersect(cur, px);
+    if (dl->clip_depth < CUI_COUNTOF(dl->clip_stack)) dl->clip_stack[dl->clip_depth++] = cui__rect_intersect(cur, px);
+    else dl->clip_overflow++;   /* drawing stays inside the parent clip until the matching pop */
 }
 
-void cui_pop_clip(cui_ctx *ui) { if (ui->dl.clip_depth > 1) ui->dl.clip_depth--; }
+void cui_pop_clip(cui_ctx *ui) {
+    cui_draw_list *dl = &ui->dl;
+    if (dl->clip_overflow > 0) dl->clip_overflow--;
+    else if (dl->clip_depth > 1) dl->clip_depth--;
+}
 
 static void cui__set_texture(cui_ctx *ui, cui_texture t) { ui->dl.cur_tex = t; }
 
@@ -27916,19 +28004,28 @@ static int cui__fl_first_child(const cui_flame_span *s, int n, int i) {
 
 /* ---- colors: the series palette, hashed so a name keeps its color ---- */
 
-static uint32_t cui__fl_name_key(const char *name, uint32_t color_key) {
-    return color_key ? color_key : cui__hash_str(name ? name : "", 0xF1A3u);
-}
-static uint32_t cui__fl_key(const cui_flame_span *sp) { return cui__fl_name_key(sp->name, sp->color_key); }
-static cui_color cui__fl_fill(cui_ctx *ui, uint32_t key, bool hover) {
+/* Resolve one hue for both the bar and its label; selected spans use the same path. */
+static void cui__fl_style_item(cui_ctx *ui, cui__fl_item *it, const cui_color *colors, int count,
+                               const char *name, uint32_t key, bool hover, double width) {
     static const float light[3] = { 0.30f, 0.38f, 0.46f }, dark[3] = { 0.34f, 0.42f, 0.50f };
-    cui_color tone = ui->theme.colors[CUI_TOKEN_SERIES_1 + key % 6];
-    float k = (ui->mode == CUI_THEME_DARK ? dark : light)[(key / 6) % 3] + (hover ? 0.12f : 0.0f);
-    return cui_mix(CUI_C(ui, SURFACE), tone, k);
-}
-static cui_color cui__fl_fg(cui_ctx *ui, uint32_t key, cui_color fill) {
-    cui_color tone = ui->theme.colors[CUI_TOKEN_SERIES_1 + key % 6];
-    return cui__legible(cui_mix(CUI_C(ui, FOREGROUND), tone, 0.3f), fill, 4.5f);
+    if (!key) key = cui__hash_str(name ? name : "", 0xF1A3u);
+    cui_color tone;
+    uint32_t band;
+    if (colors && count > 0) {
+        uint32_t n = (uint32_t)count;
+        tone = cui_color_of(ui, colors[key % n]);
+        band = key / n;
+    } else {
+        tone = ui->theme.colors[CUI_TOKEN_SERIES_1 + key % 6];
+        band = key / 6;
+    }
+    float k = (ui->mode == CUI_THEME_DARK ? dark : light)[band % 3] + (hover ? 0.12f : 0.0f);
+    it->fill = cui_mix(CUI_C(ui, SURFACE), tone, k);
+    if (width >= CUI__FL_LABEL && name && name[0]) {
+        it->fg = cui__legible(cui_mix(CUI_C(ui, FOREGROUND), tone, 0.3f), it->fill, 4.5f);
+        it->label_len = (int)strlen(name);
+        it->label = cui__frame_strdup(ui, name, it->label_len);
+    }
 }
 
 /* ---- number formatting ---- */
@@ -28482,19 +28579,14 @@ static cui__fl_paint *cui__flf_build_panel(cui__flf *f, int *node) {
 }
 
 /* a span as drawn: its color, and its name when it is `w` points wide or more */
-static cui__fl_item cui__flf_span_item(cui_ctx *ui, const cui_flame_span *sp, int row, bool hovered, double w) {
-    uint32_t key = cui__fl_key(sp);
+static cui__fl_item cui__flf_span_item(cui_ctx *ui, const cui_flame_opts *o, const cui_flame_span *sp,
+                                       int row, bool hovered, double w) {
     cui__fl_item it;
     memset(&it, 0, sizeof it);
     it.row = row;
     it.s = sp->start; it.e = sp->end;
     it.kind = hovered ? FL_HOVER : FL_SPAN;
-    it.fill = cui__fl_fill(ui, key, hovered);
-    if (w >= CUI__FL_LABEL && sp->name && sp->name[0]) {
-        it.fg = cui__fl_fg(ui, key, it.fill);
-        it.label_len = (int)strlen(sp->name);
-        it.label = cui__frame_strdup(ui, sp->name, it.label_len);
-    }
+    cui__fl_style_item(ui, &it, o->colors, o->color_count, sp->name, sp->color_key, hovered, w);
     return it;
 }
 
@@ -28510,7 +28602,7 @@ static void cui__flf_row_items(cui__flf *f, cui__fl_paint *p, int row, double t0
         const cui_flame_span *sp = &spans[i];
         double xs = (sp->start - t0) * k, xe = (sp->end - t0) * k;
         if (xe - xs >= 1.0) {
-            cui__fl_item it = cui__flf_span_item(ui, sp, row, i == f->hov, xe - xs);
+            cui__fl_item it = cui__flf_span_item(ui, f->o, sp, row, i == f->hov, xe - xs);
             cui__fl_push(ui, p, &it);
             i++;
             continue;
@@ -28553,7 +28645,7 @@ static void cui__flf_build_spans(cui__flf *f, cui__fl_paint *p) {
     const cui_flame_span *spans = f->spans;
     if (s >= 0 && spans[s].depth >= d0 && spans[s].depth <= d1 && spans[s].end >= t0 && spans[s].start <= t1) {
         const cui_flame_span *sp = &spans[s];
-        p->sel = cui__flf_span_item(ui, sp, sp->depth, s == f->hov, (sp->end - sp->start) * k);
+        p->sel = cui__flf_span_item(ui, f->o, sp, sp->depth, s == f->hov, (sp->end - sp->start) * k);
         p->has_sel = true;
     }
 }
@@ -29529,15 +29621,9 @@ static void cui__trf_row_items(cui__trf *f, cui__fl_paint *p, int t, int d, int 
         memset(&it, 0, sizeof it);
         it.row = row;
         if (xe - xs >= 1.0) {
-            uint32_t key = cui__fl_name_key(s[i].name, s[i].color_key);
             it.s = s[i].start; it.e = s[i].end;
             it.kind = i == f->hov ? FL_HOVER : FL_SPAN;
-            it.fill = cui__fl_fill(ui, key, i == f->hov);
-            if (xe - xs >= CUI__FL_LABEL && s[i].name && s[i].name[0]) {
-                it.fg = cui__fl_fg(ui, key, it.fill);
-                it.label_len = (int)strlen(s[i].name);
-                it.label = cui__frame_strdup(ui, s[i].name, it.label_len);
-            }
+            cui__fl_style_item(ui, &it, f->o->colors, f->o->color_count, s[i].name, s[i].color_key, i == f->hov, xe - xs);
             cui__fl_push(ui, p, &it);
             i++;
             continue;
@@ -29725,16 +29811,10 @@ static void cui__trf_build(cui__trf *f, int *node, cui__tr_paint **out) {
             const cui_trace_span *sp = &c->s[s];
             int row = c->tk[sp->track].row0 + sp->depth;
             if ((!c->tracks[sp->track].collapsed || sp->depth == 0) && row >= r0 && row <= r1 && sp->end >= v->start && sp->start <= v->end) {
-                uint32_t key = cui__fl_name_key(sp->name, sp->color_key);
                 cui__fl_item it;
                 memset(&it, 0, sizeof it);
                 it.row = row; it.s = sp->start; it.e = sp->end; it.kind = FL_SPAN;
-                it.fill = cui__fl_fill(ui, key, s == f->hov);
-                if ((sp->end - sp->start) * k >= CUI__FL_LABEL && sp->name && sp->name[0]) {
-                    it.fg = cui__fl_fg(ui, key, it.fill);
-                    it.label_len = (int)strlen(sp->name);
-                    it.label = cui__frame_strdup(ui, sp->name, it.label_len);
-                }
+                cui__fl_style_item(ui, &it, f->o->colors, f->o->color_count, sp->name, sp->color_key, s == f->hov, (sp->end - sp->start) * k);
                 fp->sel = it; fp->has_sel = true;
             }
         }
@@ -35381,9 +35461,11 @@ cui_graph_result cui_graph_view_ex(cui_ctx *ui, const char *id_str, const cui_gr
     cui_node *nd = &ui->nodes[en];
     nd->w = o->width.kind ? o->width : CUI_FILL;
     nd->h = CUI_PX(o->height > 0 ? o->height : 360);
-    nd->bg = ui->mode == CUI_THEME_DARK ? cui_mix(CUI_C(ui, BACKGROUND), CUI_C(ui, SURFACE), 0.45f) : CUI_C(ui, SURFACE_MUTED);
-    nd->border = 1; nd->border_color = CUI_C(ui, BORDER);
-    nd->radius = CUI_CORNERS(ui->theme.radius_panel);
+    if (!o->plain) {   /* plain: the app draws what is behind the graph; the focus ring stays */
+        nd->bg = ui->mode == CUI_THEME_DARK ? cui_mix(CUI_C(ui, BACKGROUND), CUI_C(ui, SURFACE), 0.45f) : CUI_C(ui, SURFACE_MUTED);
+        nd->border = 1; nd->border_color = CUI_C(ui, BORDER);
+        nd->radius = CUI_CORNERS(ui->theme.radius_panel);
+    }
     nd->flags |= CUI_NF_CLIP;
     nd->direction = CUI_DIRECTION_LTR;
     cui__mark_interactive(ui, en, CUI_IF_FOCUSABLE | CUI_IF_DRAG);
@@ -46538,6 +46620,9 @@ static void cui__record_rect(cui_ctx *ui, cui_node *n) {
     cui_state_entry *e = cui__state_entry(ui, n->id);
     e->rect = n->rect;
     e->has_rect = true;
+#ifdef CUI_TEXT_SHAPING
+    e->rtl = n->rtl;
+#endif
 }
 
 
@@ -51967,10 +52052,12 @@ static void cui__ne_build_canvas(cui_ctx *ui, cui__ne_build *b, const cui_node_e
     bool dark = ui->mode == CUI_THEME_DARK;
     n->w = o->width.kind == CUI_SIZE_FIT && o->width.value == 0 ? CUI_FILL : o->width;
     n->h = o->height.kind == CUI_SIZE_FIT && o->height.value == 0 ? CUI_PX(440) : o->height;
-    n->bg = dark ? cui_mix(CUI_C(ui, BACKGROUND), CUI_C(ui, SURFACE), 0.45f) : CUI_C(ui, SURFACE_MUTED);
-    n->border = 1;
-    n->border_color = CUI_C(ui, BORDER);
-    n->radius = CUI_CORNERS(ui->theme.radius_panel);
+    if (!o->plain) {   /* plain: the app draws what is behind the canvas; the focus ring stays */
+        n->bg = dark ? cui_mix(CUI_C(ui, BACKGROUND), CUI_C(ui, SURFACE), 0.45f) : CUI_C(ui, SURFACE_MUTED);
+        n->border = 1;
+        n->border_color = CUI_C(ui, BORDER);
+        n->radius = CUI_CORNERS(ui->theme.radius_panel);
+    }
     n->flags |= CUI_NF_CLIP;
     n->pad[0] = n->pad[1] = n->pad[2] = n->pad[3] = 12;
     n->gap = 8;
@@ -53767,15 +53854,30 @@ static bool cui__layer_is_open_popup_after(cui_ctx *ui, cui_id layer, cui_popup 
     return false;
 }
 
+/** The popup that a popover name refers to. A name that no popup has in the current ID scope
+ * can name the popover whose block is being built, or one around it, by the name it began with. */
+static cui_id cui__popover_name_id(cui_ctx *ui, const char *name) {
+    cui_id id = cui_make_id(ui, name);
+    if (cui__popup_get(ui, id, false)) return id;
+    for (int i = ui->pb_depth - 1; i >= 0; i--) {
+        const cui__popup_build *b = &ui->pb_stack[i];
+        if (cui__make_id_at(ui, name, b->id_depth) == b->id) return b->id;
+    }
+    return id;
+}
+
+/** Opens the popover named id in the current scope, so a block can open a child of the same name. */
 void cui_popover_open(cui_ctx *ui, const char *id) { cui__popup_set(ui, cui_make_id(ui, id), true); }
-void cui_popover_close(cui_ctx *ui, const char *id) { cui__popup_set(ui, cui_make_id(ui, id), false); }
+void cui_popover_close(cui_ctx *ui, const char *id) { cui__popup_set(ui, cui__popover_name_id(ui, id), false); }
+/** Opens the popover named id if it is closed and closes it if it is open. */
 void cui_popover_toggle(cui_ctx *ui, const char *id) {
-    cui_id pid = cui_make_id(ui, id);
+    cui_id pid = cui__popover_name_id(ui, id);
     cui_popup *p = cui__popup_get(ui, pid, true);
     if (p) cui__popup_set(ui, pid, !p->open);
 }
+/** Whether the popover named id is open. */
 bool cui_popover_is_open(cui_ctx *ui, const char *id) {
-    cui_popup *p = cui__popup_get(ui, cui_make_id(ui, id), false);
+    cui_popup *p = cui__popup_get(ui, cui__popover_name_id(ui, id), false);
     return p && p->open;
 }
 
@@ -53789,6 +53891,8 @@ static void cui__panel_style(cui_ctx *ui, cui_node *n, float pad) {
     n->pad[0] = n->pad[1] = n->pad[2] = n->pad[3] = pad;
 }
 
+/** Begins the panel of popup id beside anchor, handles Escape and presses outside, and opens the
+ * block's id scope. Returns false when the popup is closed and has finished its exit. */
 bool cui__popup_begin(cui_ctx *ui, cui_id id, cui_id anchor, int placement, float width, float pad, float gap, bool menu) {
     cui_popup *p = cui__popup_get(ui, id, false);
     if (!p) return false;
@@ -53837,6 +53941,7 @@ bool cui__popup_begin(cui_ctx *ui, cui_id id, cui_id anchor, int placement, floa
     b->menu = menu;
     b->item_index = 0;
     b->disabled_pushed = !p->open;
+    b->id_depth = ui->id_depth;
     if (!p->open) cui_push_disabled(ui, true);
     cui_push_id_int(ui, (int)id);
     if (menu) {
@@ -54154,6 +54259,15 @@ bool cui_select_ex(cui_ctx *ui, const char *id_str, const char *const *items, in
 typedef struct { char text[256]; cui_id anchor, shown; cui_spring t, ox, oy; double last_shown; bool visible, passive; } cui__tooltip_state;
 static cui__tooltip_state *cui__tooltip_get(cui_ctx *ui) { return cui_state(ui, 0x7001717u, sizeof(cui__tooltip_state)); }
 
+/** Copies a tooltip's text, up to 255 bytes, ending before a character that does not fit whole. */
+static void cui__tooltip_set_text(cui__tooltip_state *tt, const char *text) {
+    const int cap = (int)sizeof tt->text - 1;
+    size_t n = strlen(text);
+    int len = n > (size_t)cap ? cui__utf8_cut(text, cap + 1, cap) : (int)n;
+    memcpy(tt->text, text, (size_t)len);
+    tt->text[len] = 0;
+}
+
 /** Hover starts cold until a tooltip has actually appeared. */
 void cui_tooltip(cui_ctx *ui, const char *text) {
     cui_id anchor = ui->last_id;
@@ -54168,7 +54282,7 @@ void cui_tooltip(cui_ctx *ui, const char *text) {
         bool warm = tt->last_shown > 0 && ui->time - tt->last_shown < 0.4;
         float delay = warm ? 0.0f : 0.55f;
         if (ui->time - ui->hover_start >= delay) {
-            snprintf(tt->text, sizeof tt->text, "%s", text);
+            cui__tooltip_set_text(tt, text);
             tt->anchor = anchor;
             tt->visible = true;
             tt->passive = false;
@@ -54193,7 +54307,7 @@ void cui__tooltip_passive(cui_ctx *ui, cui_id anchor, const char *text) {
     bool warm = tt->last_shown > 0 && ui->time - tt->last_shown < 0.4;
     float delay = warm ? 0.0f : 0.7f;
     if (ui->time - ui->hover_start >= delay) {
-        snprintf(tt->text, sizeof tt->text, "%s", text);
+        cui__tooltip_set_text(tt, text);
         tt->anchor = anchor;
         tt->visible = true;
         tt->passive = true;
@@ -54404,7 +54518,6 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
     if (is_open && !persistent && topmost) {
         /* while a text field has focus, the first Esc leaves the field */
         if (cui_key_pressed(ui, CUI_KEY_ESCAPE) && !ui->edit_prev) { *open = false; ui->kpressed[CUI_KEY_ESCAPE] = 0; }
-        if (ui->mreleased[0] && ui->hot == scrim_id && ui->active == scrim_id) *open = false;
     }
     if (is_open && (!ui->modal.id || z > ui->modal.z)) {
         ui->modal = (cui_modal_layer){ id, z };
@@ -54412,7 +54525,8 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
         if (st->opened == ui->frame && ui->focus_visible) ui->focus = 0;
     }
     if (is_open && kind == 0 && grip) cui__dialog_grip(ui, st, id, scrim_id, grip);
-    cui__interact(ui, scrim_id, 0);
+    cui_interact scrim_r = cui__interact(ui, scrim_id, 0);
+    if (is_open && !persistent && topmost && scrim_r.clicked && !scrim_r.keyboard_activate) *open = false;
     int root = cui__float_begin(ui, id, z, 0, CUI__PLACE_FULL, 0);
     cui_node *rn = &ui->nodes[root];
     rn->id = scrim_id;
@@ -55335,10 +55449,10 @@ int cui_command_palette(cui_ctx *ui, bool *open, const cui_command *cmds, int co
     cui_id scrim_id = id ^ 0x5C819u;
     if (is_open) {
         if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) { *open = false; ui->kpressed[CUI_KEY_ESCAPE] = 0; }
-        if (ui->mreleased[0] && ui->hot == scrim_id && ui->active == scrim_id) *open = false;
     }
+    cui_interact scrim_r = cui__interact(ui, scrim_id, 0);
+    if (is_open && scrim_r.clicked && !scrim_r.keyboard_activate) *open = false;
     is_open = open && *open && !cui_is_disabled(ui);
-    cui__interact(ui, scrim_id, 0);
     if (is_open) ui->modal = (cui_modal_layer){ id, 0x7FFF0000 };
     int root = cui__float_begin(ui, id, 0x7FFF0000, 0, CUI__PLACE_FULL, 0);
     cui_node *rn = &ui->nodes[root];
@@ -57726,7 +57840,10 @@ bool cui_kanban_card_begin(cui_ctx *ui, int card_id) {
     if (!b) { cui__open(ui, cui__node_new(ui, 0)); cui_push_id_int(ui, card_id); return false; }
     cui__kb_state *st = b->st;
     cui_id kid = cui__hash(&card_id, sizeof card_id, b->id ^ 0xCA2Du);
+    /* a press may start a drag, so the card reports its click on release even with click-on-press */
+    cui_push_click_on_press(ui, false);
     cui_interact r = cui__interact(ui, kid, CUI_IF_FOCUSABLE);
+    cui_pop_click_on_press(ui);
     cui_rect kr = cui__prev_rect(ui, kid);   /* the layout slot, without the shift */
     bool dragged = st->drag_card == card_id;
     cui__kb_card_state *cs = cui_state(ui, kid ^ 0x51u, sizeof *cs);
@@ -58002,9 +58119,11 @@ static int cui__week_calendar_ex_body(cui_ctx *ui, const char *id_str, cui_date 
     int outer = cui__node_new(ui, id);
     cui_node *on = &ui->nodes[outer];
     on->w = CUI_FILL;
-    on->radius = CUI_CORNERS(ui->theme.radius_panel);
-    on->border = 1; on->border_color = CUI_C(ui, BORDER);
-    on->bg = CUI_C(ui, SURFACE);
+    if (!o->plain) {   /* plain: the app draws what is behind the week */
+        on->radius = CUI_CORNERS(ui->theme.radius_panel);
+        on->border = 1; on->border_color = CUI_C(ui, BORDER);
+        on->bg = CUI_C(ui, SURFACE);
+    }
     on->flags |= CUI_NF_CLIP;
     cui__open(ui, outer);
     /* narrower than seven readable days, the week scrolls sideways */
@@ -58378,9 +58497,11 @@ static int cui__gantt_ex_body(cui_ctx *ui, const char *id_str, cui_gantt_task *t
     int outer = cui__node_new(ui, id);
     cui_node *on = &ui->nodes[outer];
     on->dir = CUI_ROW; on->w = CUI_FILL; on->align = CUI_ALIGN_STRETCH;
-    on->radius = CUI_CORNERS(ui->theme.radius_panel);
-    on->border = 1; on->border_color = CUI_C(ui, BORDER);
-    on->bg = CUI_C(ui, SURFACE);
+    if (!o->plain) {   /* plain: the app draws what is behind the chart */
+        on->radius = CUI_CORNERS(ui->theme.radius_panel);
+        on->border = 1; on->border_color = CUI_C(ui, BORDER);
+        on->bg = CUI_C(ui, SURFACE);
+    }
     on->flags |= CUI_NF_CLIP;
     cui__open(ui, outer);
     /* task list */
@@ -66526,7 +66647,9 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #endif
 
 #ifdef CUI_TEXT_SHAPING
-typedef struct { int font, id, start; float x, y, advance; } cui_shaped_glyph;
+/* left and advance are the pen box of the glyph in its line (points) and level its bidi level;
+ * the single-line field turns them into caret cells (cui__edit_line). */
+typedef struct { int font, id, start; float x, y, left, advance; uint8_t level; } cui_shaped_glyph;
 typedef struct cui_shaped_line {
     struct cui_shaped_line *next;
     int start, end, font, count;
@@ -66937,9 +67060,7 @@ static bool cui__iter_next(cui__glyph_iter *it) {
 }
 
 #ifdef CUI_TEXT_SHAPING
-bool cui__text_needs_shaping(cui_ctx *ui, const char *text, int len) {
-    if (ui->text_unshaped) return false;
-    if (ui->text_paragraph) return true;
+bool cui__text_has_rtl(const char *text, int len) {
     for (int p = 0; p < len;) {
         uint32_t cp;
         p += cui__utf8_decode(text + p, len - p, &cp);
@@ -66948,6 +67069,12 @@ bool cui__text_needs_shaping(cui_ctx *ui, const char *text, int len) {
             (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069)) return true;
     }
     return false;
+}
+
+bool cui__text_needs_shaping(cui_ctx *ui, const char *text, int len) {
+    if (ui->text_unshaped) return false;
+    if (ui->text_paragraph) return true;
+    return cui__text_has_rtl(text, len);
 }
 
 static float cui__shape_run(cui_ctx *ui, cui_font font, float size, const char *text, int len,
@@ -67480,9 +67607,8 @@ static uint32_t cui__shape_script(uint32_t cp) {
     return 0;
 }
 
-static float cui__shape_run(cui_ctx *ui, cui_font font, float size, const char *text, int len,
-                             bool tabular, bool draw, float x, float y, cui_color color, float max_x, float *advances) {
-    cui_font_data *base = &ui->fonts[font];
+/* The shaped line of text (visual order, cached in its paragraph); NULL when it cannot be built. */
+static cui_shaped_line *cui__shape_line(cui_ctx *ui, cui_font font, float size, const char *text, int len, bool tabular) {
     const char *paragraph = text;
     int plen = len, line_start = 0;
     if (ui->text_paragraph && (uintptr_t)text >= (uintptr_t)ui->text_paragraph &&
@@ -67497,14 +67623,14 @@ static float cui__shape_run(cui_ctx *ui, cui_font font, float size, const char *
     cui_direction direction = ui->text_direction ? ui->text_direction : ui->direction;
     int requested = direction == CUI_DIRECTION_RTL ? 1 : direction == CUI_DIRECTION_LTR ? 0 : -1;
     cui_shaped_paragraph *p = cui__paragraph(ui, paragraph, plen, requested);
-    if (!p) return 0;
+    if (!p) return NULL;
     cui_shaped_line *cached = p->lines;
     while (cached && !(cached->start == line_start && cached->end == line_start + len &&
         cached->font == font && cached->size == size && cached->tabular == tabular)) cached = cached->next;
-    if (cached) goto paint;
+    if (cached) return cached;
     if (p->line_count == 128) cui__shape_lines_free(ui, p);
     cached = cui__alloc(ui, sizeof *cached);
-    if (!cached) return 0;
+    if (!cached) return NULL;
     *cached = (cui_shaped_line){0};
     cached->start = line_start; cached->end = line_start + len;
     cached->font = font; cached->size = size; cached->tabular = tabular;
@@ -67515,7 +67641,7 @@ static float cui__shape_run(cui_ctx *ui, cui_font font, float size, const char *
     while (first_char + count < p->count && offsets[first_char + count] < line_start + len) count++;
     int *order = cui__alloc(ui, ((size_t)count + 1) * sizeof *order);
     uint8_t *levels = cui__alloc(ui, (size_t)count + 1);
-    if (!order || !levels) { cui__free(ui, order); cui__free(ui, levels); cui__free(ui, cached); return 0; }
+    if (!order || !levels) { cui__free(ui, order); cui__free(ui, levels); cui__free(ui, cached); return NULL; }
     cui__bidi_line(chars, first_char, count, p->base, order, levels);
     text = paragraph;
     typedef cui_shaped_glyph shaped_glyph;
@@ -67572,7 +67698,8 @@ static float cui__shape_run(cui_ctx *ui, cui_font font, float size, const char *
                     cui_shape_glyph *g = &input[k];
                     CUI__GROW(ui, glyphs, glyph_count, glyph_cap, 1);
                     glyphs[glyph_count++] = (shaped_glyph){ gf, g->id, g->cluster,
-                        span->width + g->x * em, g->y * em, g->advance * em };
+                        span->width + g->x * em, g->y * em, span->width, g->advance * em,
+                        levels[first - first_char] };
                     span->width += g->advance * em;
                     span->count++;
                 }
@@ -67586,7 +67713,7 @@ static float cui__shape_run(cui_ctx *ui, cui_font font, float size, const char *
             for (int j = 0; j < span->count; j++) {
                 CUI__GROW(ui, cached->glyphs, cached->count, result_cap, 1);
                 cui_shaped_glyph g = glyphs[span->first + j];
-                g.x += pen; g.start -= line_start;
+                g.x += pen; g.left += pen; g.start -= line_start;
                 cached->glyphs[cached->count++] = g;
             }
             pen += span->width;
@@ -67596,10 +67723,17 @@ static float cui__shape_run(cui_ctx *ui, cui_font font, float size, const char *
     cui__free(ui, spans);
     cui__free(ui, order); cui__free(ui, levels);
     cached->width = pen; cached->next = p->lines; p->lines = cached; p->line_count++;
-paint:
+    return cached;
+}
+
+static float cui__shape_run(cui_ctx *ui, cui_font font, float size, const char *text, int len,
+                             bool tabular, bool draw, float x, float y, cui_color color, float max_x, float *advances) {
+    cui_shaped_line *cached = cui__shape_line(ui, font, size, text, len, tabular);
+    if (!cached) return 0;
     if (advances) for (int j = 0; j < cached->count; j++)
         advances[cached->glyphs[j].start + 1] += cached->glyphs[j].advance;
     if (draw) {
+        cui_font_data *base = &ui->fonts[font];
         float scale = ui->scale;
         float baseline = roundf((y + base->ascent * size) * scale);
         for (int j = 0; j < cached->count; j++) {
@@ -67626,6 +67760,89 @@ paint:
         }
     }
     return cached->width;
+}
+
+/* Marks and joiners that stay with the character before them: the caret never stops inside, and Delete
+ * takes them along. Combining marks, Arabic and Hebrew points, ZWNJ and ZWJ, variation selectors. */
+static bool cui__extends_grapheme(uint32_t cp) {
+    return (cp >= 0x300 && cp <= 0x36f) || (cp >= 0x483 && cp <= 0x489) || (cp >= 0x591 && cp <= 0x5bd) ||
+           cp == 0x5bf || cp == 0x5c1 || cp == 0x5c2 || cp == 0x5c4 || cp == 0x5c5 || cp == 0x5c7 ||
+           (cp >= 0x610 && cp <= 0x61a) || (cp >= 0x64b && cp <= 0x65f) || cp == 0x670 ||
+           (cp >= 0x6d6 && cp <= 0x6dc) || (cp >= 0x6df && cp <= 0x6e4) || cp == 0x6e7 || cp == 0x6e8 ||
+           (cp >= 0x6ea && cp <= 0x6ed) || (cp >= 0x8d3 && cp <= 0x8ff) || cp == 0x200c || cp == 0x200d ||
+           (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0xfe20 && cp <= 0xfe2f);
+}
+
+bool cui__edit_line(cui_ctx *ui, cui_font font, float size, const char *text, int len, int base, cui_edit_line *out) {
+    memset(out, 0, sizeof *out);
+    out->len = len; out->base = base;
+    font = cui__resolve_font(ui, font);
+    if (font < 0) return false;
+    if (len <= 0) return true;
+    /* shape the way the field draws: one paragraph, the given base direction */
+    const char *saved = ui->text_paragraph;
+    int saved_len = ui->text_paragraph_len;
+    cui_direction direction = ui->text_direction;
+    ui->text_paragraph = NULL;
+    ui->text_direction = base ? CUI_DIRECTION_RTL : CUI_DIRECTION_LTR;
+    cui_shaped_line *line = cui__shape_line(ui, font, size, text, len, false);
+    ui->text_paragraph = saved; ui->text_paragraph_len = saved_len; ui->text_direction = direction;
+    if (!line || line->count <= 0) return false;
+    int count = 0;
+    for (int at = 0; at < len; count++) { uint32_t cp; at += cui__utf8_decode(text + at, len - at, &cp); }
+    cui_edit_cell *cells = cui__frame_alloc(ui, sizeof *cells * (size_t)count);
+    /* per byte offset where a glyph starts: the box of the glyphs that start there, and how many graphemes share it */
+    float *gl = cui__frame_alloc(ui, sizeof(float) * 2 * ((size_t)len + 1)), *gr = gl + (len + 1);
+    uint8_t *glevel = cui__frame_alloc(ui, (size_t)len + 1), *has = cui__frame_alloc(ui, (size_t)len + 1);
+    int *share = cui__frame_alloc(ui, sizeof(int) * (3 * (size_t)len + 3 + (size_t)count)), *seen = share + (len + 1), *own = seen + (len + 1);
+    if (!cells || !gl || !glevel || !has || !share) return false;
+    for (int j = 0; j < line->count; j++) {
+        const cui_shaped_glyph *g = &line->glyphs[j];
+        if (g->start < 0 || g->start >= len) continue;
+        /* a glyph with no advance (LRM, RLM, a zero-width space) still marks where its character is: a cell of width 0 there,
+         * not a share of the visible glyph before it. A ligature's later letters have no glyph at all.
+         * A mark inside a grapheme (the fatha of lam fatha alef) is no character of its own: it makes no cell. */
+        if (g->advance <= 0) {
+            uint32_t cp = 0;
+            if (g->start > 0) cui__utf8_decode(text + g->start, len - g->start, &cp);
+            if (g->start > 0 && cui__extends_grapheme(cp)) continue;
+            if (!has[g->start]) { has[g->start] = 1; gl[g->start] = gr[g->start] = g->left; glevel[g->start] = g->level; }
+            continue;
+        }
+        if (!has[g->start] || gr[g->start] == gl[g->start]) { has[g->start] = 1; gl[g->start] = g->left; gr[g->start] = g->left + g->advance; glevel[g->start] = g->level; }
+        else { gl[g->start] = CUI_MIN(gl[g->start], g->left); gr[g->start] = CUI_MAX(gr[g->start], g->left + g->advance); }
+    }
+    int n = 0;
+    for (int at = 0; at < len;) {
+        cui_edit_cell *c = &cells[n++];
+        uint32_t cp;
+        c->a = at;
+        at += cui__utf8_decode(text + at, len - at, &cp);
+        while (at < len) {
+            int step = cui__utf8_decode(text + at, len - at, &cp);
+            if (!cui__extends_grapheme(cp)) break;
+            at += step;
+        }
+        c->b = at;
+    }
+    for (int k = 0; k < n; k++) {   /* the glyph start each grapheme belongs to */
+        int s = cells[k].a;
+        while (s > 0 && !has[s]) s--;
+        if (!has[s]) return false;
+        own[k] = s;
+        share[s]++;
+    }
+    for (int k = 0; k < n; k++) {
+        cui_edit_cell *c = &cells[k];
+        int s = own[k];
+        int parts = share[s], t = seen[s]++;
+        float l = gl[s], r = gr[s], w = (r - l) / (float)parts;
+        c->level = glevel[s];
+        if (c->level & 1) { c->r = r - w * (float)t; c->l = c->r - w; }   /* a right-to-left ligature breaks up from the right */
+        else { c->l = l + w * (float)t; c->r = c->l + w; }
+    }
+    out->n = n; out->cell = cells; out->width = line->width;
+    return true;
 }
 #endif
 
@@ -67744,6 +67961,8 @@ void cui_draw_icon(cui_ctx *ui, const char *icon, cui_rect r, float size, cui_co
 /* Text fields: single line input, password, search, multi-line text area and
  * number field. Supports selection with mouse and keyboard, word jumps,
  * clipboard, undo/redo, placeholder, clear button and IME positioning. */
+#ifdef CUI_TEXT_SHAPING
+#endif
 
 
 /* cui_edit_state and CUI__UNDO_MAX live in cui_internal.h (the code editor shares them) */
@@ -67825,6 +68044,137 @@ static const char *cui__edit_shown(cui_ctx *ui, const cui__edit_paint *p, const 
     return mask;
 }
 
+#ifdef CUI_TEXT_SHAPING
+/* ---- single line with right-to-left or mixed text ----
+ * Such a line is shaped once into caret cells (cui__edit_line); the caret, the mouse, the arrows, Delete,
+ * the selection and the scroll all follow that model. Latin-only text, masked passwords and the text area keep
+ * the code above. */
+
+static int cui__el_index(const cui_edit_line *L, int pos) {   /* boundary number of byte offset pos; inside a grapheme: the next one */
+    int lo = 0, hi = L->n;
+    while (lo < hi) {
+        int m = (lo + hi) / 2;
+        if (L->cell[m].a < pos) lo = m + 1; else hi = m;
+    }
+    return lo;
+}
+
+static int cui__el_offset(const cui_edit_line *L, int j) { return j >= L->n ? L->len : L->cell[j].a; }
+
+float cui__el_caret_x(const cui_edit_line *L, int pos) {
+    int j = cui__el_index(L, pos);
+    int base = L->base ? 1 : 0;
+    /* the caret sits on the edge of the neighbour with the lower bidi level: the line's own edge at either end */
+    float pe, ne;
+    int pl, nl;
+    if (j == 0) { pl = base; pe = base ? L->width : 0; }
+    else { const cui_edit_cell *c = &L->cell[j - 1]; pl = c->level; pe = (pl & 1) ? c->l : c->r; }
+    if (j >= L->n) { nl = base; ne = base ? 0 : L->width; }
+    else { const cui_edit_cell *c = &L->cell[j]; nl = c->level; ne = (nl & 1) ? c->r : c->l; }
+    return pl <= nl ? pe : ne;
+}
+
+int cui__el_hit(const cui_edit_line *L, float x) {
+    int best = 0;
+    float bestd = 1e30f;
+    for (int j = 0; j <= L->n; j++) {
+        float d = fabsf(cui__el_caret_x(L, cui__el_offset(L, j)) - x);
+        if (d < bestd) { bestd = d; best = j; }
+    }
+    return cui__el_offset(L, best);
+}
+
+int cui__el_step(const cui_edit_line *L, int pos, int dir) {
+    int j = cui__el_index(L, pos) + (dir > 0 ? 1 : -1);
+    return cui__el_offset(L, CUI_CLAMP(j, 0, L->n));
+}
+
+int cui__el_spans(const cui_edit_line *L, int s0, int s1, cui_edit_span *out, int cap) {
+    int j0 = cui__el_index(L, s0), j1 = cui__el_index(L, s1), n = 0;
+    for (int j = j0; j < j1 && n < cap; j++) {
+        cui_edit_span b = { L->cell[j].l, L->cell[j].r };
+        int k = n++;
+        while (k > 0 && out[k - 1].l > b.l) { out[k] = out[k - 1]; k--; }
+        out[k] = b;
+    }
+    int m = 0;
+    for (int k = 0; k < n; k++) {   /* boxes that touch become one */
+        if (m > 0 && out[k].l <= out[m - 1].r + 0.01f) out[m - 1].r = CUI_MAX(out[m - 1].r, out[k].r);
+        else out[m++] = out[k];
+    }
+    return m;
+}
+
+typedef struct { bool on; cui_edit_line line; } cui__fieldline;
+
+/* Base direction of a field: the context's when it is right-to-left, else the first strong letter, else left-to-right. */
+static int cui__field_base(const char *buf, int len, bool rtl_ctx) {
+    if (rtl_ctx) return 1;
+    for (int at = 0; at < len;) {
+        uint32_t cp;
+        at += cui__utf8_decode(buf + at, len - at, &cp);
+        int d = cui__bidi_strong_direction(cp);
+        if (d >= 0) return d;
+    }
+    return 0;
+}
+
+/* Builds the model when the text needs it: right-to-left or joiner characters, or no text in a right-to-left context. */
+static bool cui__field_model(cui_ctx *ui, const char *buf, int len, bool rtl_ctx, cui_font font, float size, cui__fieldline *m) {
+    memset(m, 0, sizeof *m);
+    if (len > 0 ? !cui__text_has_rtl(buf, len) : !rtl_ctx) return false;
+    m->on = cui__edit_line(ui, font, size, buf, len, cui__field_base(buf, len, rtl_ctx), &m->line);
+    return m->on;
+}
+
+/* Where the line's left edge is: left-to-right text starts at the area's left and scrolls left; right-to-left
+ * text starts at its right and scroll_x moves it back to the right (scroll_x is the distance past the start). */
+static float cui__field_origin(const cui__fieldline *m, cui_rect area, float scroll_x) {
+    return m->line.base ? area.x + area.w - m->line.width + scroll_x : area.x - scroll_x;
+}
+#endif
+
+#ifdef CUI_TEXT_SHAPING
+/* The single line of a right-to-left or mixed field: selection boxes, the text, the caret, all from the caret
+ * model. False when the text does not need it; the caller then paints the plain way. */
+static bool cui__paint_edit_shaped(cui_ctx *ui, cui_node *n, const cui__edit_paint *p, int s0, int s1) {
+    cui_rect r = n->rect;
+    float fh = cui__font_line_height(ui, p->font, p->size);
+    float y = r.y + (r.h - fh) * 0.5f;
+    cui__fieldline m;
+    if (p->password || !cui__field_model(ui, p->buf, p->len, n->rtl, p->font, p->size, &m)) return false;
+    float x = cui__field_origin(&m, r, p->scroll_x);
+    if (p->focused && s1 > s0) {
+        cui_edit_span *sp = cui__frame_alloc(ui, sizeof *sp * (size_t)CUI_MAX(m.line.n, 1));
+        int count = sp ? cui__el_spans(&m.line, s0, s1, sp, m.line.n) : 0;
+        for (int k = 0; k < count; k++) {
+            cui_rect sr = { x + sp[k].l, r.y + (r.h - fh) * 0.5f - 1, sp[k].r - sp[k].l, fh + 2 };
+            cui_draw_rect(ui, sr, CUI_CORNERS(3), p->selection);
+        }
+    }
+    const char *saved = ui->text_paragraph;
+    cui_direction direction = ui->text_direction;
+    ui->text_paragraph = NULL;
+    ui->text_direction = m.line.base ? CUI_DIRECTION_RTL : CUI_DIRECTION_LTR;
+    ui->text_unshaped = false;   /* the model and the drawing shape the same line the same way */
+    cui__draw_text_line(ui, p->font, p->size, x, y, p->text, p->buf, p->len, false);
+    ui->text_unshaped = true;
+    ui->text_paragraph = saved;
+    ui->text_direction = direction;
+    if (p->focused && s1 == s0) {
+        float blink = 0.5f + 0.5f * cosf((float)p->caret_phase * 2.0f * CUI_PI / 1.06f);
+        float a = blink > 0.35f ? 1.0f : 0.0f;
+        if (p->caret_phase < 0.5) a = 1;
+        float cx = x + cui__el_caret_x(&m.line, p->cursor);
+        /* the caret at either end of the line stays inside the field */
+        float left = CUI_CLAMP(roundf(cx * ui->scale) / ui->scale - 0.5f, r.x, CUI_MAX(r.x, r.x + r.w - 1.5f));
+        cui_rect cr = { left, r.y + (r.h - fh) * 0.5f, 1.5f, fh };
+        cui_draw_rect(ui, cr, CUI_CORNERS(0.75f), cui_alpha(p->caret, a));
+    }
+    return true;
+}
+#endif
+
 /** Paint the text, masked or not, with its selection, caret and placeholder. */
 static void cui__paint_edit(cui_ctx *ui, cui_node *n, void *data) {
     bool unshaped = ui->text_unshaped;
@@ -67853,27 +68203,33 @@ static void cui__paint_edit(cui_ctx *ui, cui_node *n, void *data) {
     if (!p->multiline) {
         float y = r.y + (r.h - fh) * 0.5f;
         float x = r.x - p->scroll_x;
-        int shown_len;
-        const char *shown = cui__edit_shown(ui, p, p->buf, p->len, &shown_len);
-        if (p->focused && s1 > s0) {
-            float a = cui__x_at(ui, p, p->buf, p->len, s0), b = cui__x_at(ui, p, p->buf, p->len, s1);
-            cui_rect sr = { x + a, r.y + (r.h - fh) * 0.5f - 1, b - a, fh + 2 };
-            cui_draw_rect(ui, sr, CUI_CORNERS(3), p->selection);
-        }
-        cui__draw_text_line(ui, p->font, p->size, x, y, p->text, shown, shown_len, false);
-        if (p->focused && s1 == s0) {
-            float blink = 0.5f + 0.5f * cosf((float)p->caret_phase * 2.0f * CUI_PI / 1.06f);
-            float a = blink > 0.35f ? 1.0f : 0.0f;
-            if (p->caret_phase < 0.5) a = 1;
-            float cx = x + cui__x_at(ui, p, p->buf, p->len, p->cursor);
-            if (p->cursor == 0) cx -= 1.0f;   /* stand clear of the first glyph or the placeholder */
-            cui_rect cr = { roundf(cx * ui->scale) / ui->scale - 0.5f, r.y + (r.h - fh) * 0.5f, 1.5f, fh };
-            /* At offset 0 the bar sits left of the text clip (that is where "stand clear of
-             * the first glyph" puts it), so draw it against the field's clip instead. */
-            bool outside = cr.x < r.x;
-            if (outside) cui_pop_clip(ui);
-            cui_draw_rect(ui, cr, CUI_CORNERS(0.75f), cui_alpha(p->caret, a));
-            if (outside) cui_push_clip(ui, r);
+        bool shaped = false;
+#ifdef CUI_TEXT_SHAPING
+        shaped = cui__paint_edit_shaped(ui, n, p, s0, s1);
+#endif
+        if (!shaped) {
+            int shown_len;
+            const char *shown = cui__edit_shown(ui, p, p->buf, p->len, &shown_len);
+            if (p->focused && s1 > s0) {
+                float a = cui__x_at(ui, p, p->buf, p->len, s0), b = cui__x_at(ui, p, p->buf, p->len, s1);
+                cui_rect sr = { x + a, r.y + (r.h - fh) * 0.5f - 1, b - a, fh + 2 };
+                cui_draw_rect(ui, sr, CUI_CORNERS(3), p->selection);
+            }
+            cui__draw_text_line(ui, p->font, p->size, x, y, p->text, shown, shown_len, false);
+            if (p->focused && s1 == s0) {
+                float blink = 0.5f + 0.5f * cosf((float)p->caret_phase * 2.0f * CUI_PI / 1.06f);
+                float a = blink > 0.35f ? 1.0f : 0.0f;
+                if (p->caret_phase < 0.5) a = 1;
+                float cx = x + cui__x_at(ui, p, p->buf, p->len, p->cursor);
+                if (p->cursor == 0) cx -= 1.0f;   /* stand clear of the first glyph or the placeholder */
+                cui_rect cr = { roundf(cx * ui->scale) / ui->scale - 0.5f, r.y + (r.h - fh) * 0.5f, 1.5f, fh };
+                /* At offset 0 the bar sits left of the text clip (that is where "stand clear of
+                 * the first glyph" puts it), so draw it against the field's clip instead. */
+                bool outside = cr.x < r.x;
+                if (outside) cui_pop_clip(ui);
+                cui_draw_rect(ui, cr, CUI_CORNERS(0.75f), cui_alpha(p->caret, a));
+                if (outside) cui_push_clip(ui, r);
+            }
         }
     } else {
         float y0 = r.y - p->scroll_y;
@@ -68103,6 +68459,10 @@ typedef struct {
     cui__edit_paint measure;             /* font, size and masking, for cui__x_at */
     bool shift, word_mod, line_mod, prim;
     bool moved, edited, vertical;
+#ifdef CUI_TEXT_SHAPING
+    bool area_rtl;                       /* the area's direction last frame */
+    cui__fieldline fl;                   /* caret cells of a right-to-left or mixed single line */
+#endif
 } cui__edit_frame;
 
 /* the caret goes to `to`; without Shift the selection collapses onto it */
@@ -68133,6 +68493,10 @@ static void cui__edit_pointer(cui__edit_frame *c, cui_interact r) {
     int pos;
     if (!c->multiline) {
         float x = ui->mx - c->area.x + e->scroll_x;
+#ifdef CUI_TEXT_SHAPING
+        if (c->fl.on) pos = cui__el_hit(&c->fl.line, ui->mx - cui__field_origin(&c->fl, c->area, e->scroll_x));
+        else
+#endif
         pos = cui__edit_hit(ui, &c->measure, buf, len, x);
     } else {
         float y = ui->my - c->area.y + e->scroll_y;
@@ -68161,22 +68525,41 @@ static void cui__edit_pointer(cui__edit_frame *c, cui_interact r) {
     e->preferred_x = -1;
 }
 
+/* the caret one character on: a grapheme with its marks and joiners in the shaped line, else a code point */
+static int cui__edit_char_step(const cui__edit_frame *c, bool back) {
+#ifdef CUI_TEXT_SHAPING
+    if (c->fl.on) return cui__el_step(&c->fl.line, c->e->cursor, back ? -1 : 1);
+#endif
+    return back ? cui__utf8_prev(c->buf, c->e->cursor) : cui__utf8_next(c->buf, c->len, c->e->cursor);
+}
+
+/* one Left or Right press; `back` is toward the start of the text */
+static void cui__edit_arrow(cui__edit_frame *c, bool back, int s0, int s1) {
+    cui_edit_state *e = c->e;
+    if (!c->shift && s1 > s0 && !c->word_mod) { e->cursor = e->anchor = back ? s0 : s1; c->moved = true; return; }
+    int to;
+    if (c->line_mod) to = back ? 0 : c->len;
+    else if (c->word_mod) to = back ? cui__word_left(c->buf, e->cursor) : cui__word_right(c->buf, c->len, e->cursor);
+    else to = cui__edit_char_step(c, back);
+    cui__edit_move(c, to);
+}
+
 /** Arrows, Home, End and select all. */
 static void cui__edit_move_keys(cui__edit_frame *c) {
     cui_ctx *ui = c->ui;
     cui_edit_state *e = c->e;
     const char *buf = c->buf;
     int len = c->len;
-    bool shift = c->shift, word_mod = c->word_mod, line_mod = c->line_mod;
     int s0 = CUI_MIN(e->cursor, e->anchor), s1 = CUI_MAX(e->cursor, e->anchor);
-    for (int rep = cui_key_pressed(ui, CUI_KEY_LEFT) ? ui->kpressed[CUI_KEY_LEFT] : 0; rep > 0; rep--) {
-        if (!shift && s1 > s0 && !word_mod) { e->cursor = e->anchor = s0; c->moved = true; continue; }
-        cui__edit_move(c, line_mod ? 0 : word_mod ? cui__word_left(buf, e->cursor) : cui__utf8_prev(buf, e->cursor));
-    }
-    for (int rep = cui_key_pressed(ui, CUI_KEY_RIGHT) ? ui->kpressed[CUI_KEY_RIGHT] : 0; rep > 0; rep--) {
-        if (!shift && s1 > s0 && !word_mod) { e->cursor = e->anchor = s1; c->moved = true; continue; }
-        cui__edit_move(c, line_mod ? len : word_mod ? cui__word_right(buf, len, e->cursor) : cui__utf8_next(buf, len, e->cursor));
-    }
+    /* in right-to-left text the arrows follow the reading order, not the screen: Left goes forward */
+    bool left_is_forward = false;
+#ifdef CUI_TEXT_SHAPING
+    left_is_forward = c->fl.on && c->fl.line.base;
+#endif
+    for (int rep = cui_key_pressed(ui, CUI_KEY_LEFT) ? ui->kpressed[CUI_KEY_LEFT] : 0; rep > 0; rep--)
+        cui__edit_arrow(c, !left_is_forward, s0, s1);
+    for (int rep = cui_key_pressed(ui, CUI_KEY_RIGHT) ? ui->kpressed[CUI_KEY_RIGHT] : 0; rep > 0; rep--)
+        cui__edit_arrow(c, left_is_forward, s0, s1);
     c->vertical = c->multiline && (cui_key_pressed(ui, CUI_KEY_UP) || cui_key_pressed(ui, CUI_KEY_DOWN));
     if (c->vertical) {
         cui_text_layout_line *lines = c->lines;
@@ -68242,6 +68625,21 @@ static void cui__edit_clipboard(cui__edit_frame *c) {
     }
 }
 
+/* where Delete stops: the end of the word, or the end of the character with its marks and joiners.
+ * `stale`: the text changed this frame, so the shaped line is rebuilt first. */
+static int cui__edit_delete_end(cui__edit_frame *c, bool stale) {
+    cui_edit_state *e = c->e;
+#ifdef CUI_TEXT_SHAPING
+    if (c->fl.on && !c->word_mod) {
+        if (stale) cui__field_model(c->ui, c->buf, c->len, c->area_rtl, c->font, c->size, &c->fl);
+        if (c->fl.on) return cui__el_step(&c->fl.line, e->cursor, 1);
+    }
+#else
+    (void)stale;
+#endif
+    return c->word_mod ? cui__word_right(c->buf, c->len, e->cursor) : cui__utf8_next(c->buf, c->len, e->cursor);
+}
+
 /* undo and redo, Backspace, Delete, Enter in a text area, and typed text */
 static void cui__edit_typing(cui__edit_frame *c, cui__edit_result *res) {
     cui_ctx *ui = c->ui;
@@ -68270,7 +68668,7 @@ static void cui__edit_typing(cui__edit_frame *c, cui__edit_result *res) {
         cui__undo_push_kind(ui, e, buf, s1 > s0 ? 3 : 2);
         if (s1 > s0) { cui__delete_range(buf, &c->len, s0, s1); e->cursor = e->anchor = s0; }
         else if (e->cursor < c->len) {
-            int to = c->word_mod ? cui__word_right(buf, c->len, e->cursor) : cui__utf8_next(buf, c->len, e->cursor);
+            int to = cui__edit_delete_end(c, c->edited || res->changed);
             cui__delete_range(buf, &c->len, e->cursor, to);
         }
         c->edited = true;
@@ -68296,6 +68694,14 @@ static void cui__edit_follow_caret(cui__edit_frame *c, const cui__edit_result *r
     if (!c->multiline) {
         float cx = cui__x_at(ui, &c->measure, c->buf, len, e->cursor);
         float full = cui__x_at(ui, &c->measure, c->buf, len, len);
+#ifdef CUI_TEXT_SHAPING
+        if (!c->password) cui__field_model(ui, c->buf, len, c->area_rtl, c->font, c->size, &c->fl);   /* the text may have changed */
+        if (c->fl.on) {   /* distances from the start edge, so a right-to-left line scrolls the same way */
+            cx = cui__el_caret_x(&c->fl.line, e->cursor);
+            full = c->fl.line.width;
+            if (c->fl.line.base) cx = full - cx;
+        }
+#endif
         if (area.w > 0) {
             if (cx - e->scroll_x > area.w - 2) e->scroll_x = cx - area.w + 2;
             if (cx - e->scroll_x < 0) e->scroll_x = cx;
@@ -68314,8 +68720,12 @@ static void cui__edit_follow_caret(cui__edit_frame *c, const cui__edit_result *r
     }
     if (ui->platform.set_text_input_rect) {
         cui_rect cr = area;
-        if (!c->multiline) cr.x = area.x + cui__x_at(ui, &c->measure, c->buf, len, e->cursor) - e->scroll_x;
-        else if (c->nlines > 0) {   /* the caret's line, so the candidate list opens under it, not under the whole area */
+        if (!c->multiline) {
+            cr.x = area.x + cui__x_at(ui, &c->measure, c->buf, len, e->cursor) - e->scroll_x;
+#ifdef CUI_TEXT_SHAPING
+            if (c->fl.on) cr.x = cui__field_origin(&c->fl, area, e->scroll_x) + cui__el_caret_x(&c->fl.line, e->cursor);
+#endif
+        } else if (c->nlines > 0) {   /* the caret's line, so the candidate list opens under it, not under the whole area */
             int ln = cui__line_of(c->lines, c->nlines, e->cursor);
             const cui_text_layout_line *L = &c->lines[ln];
             cr.x = area.x + cui__x_at(ui, &c->measure, c->buf + L->start, L->end - L->start, e->cursor - L->start);
@@ -68330,12 +68740,13 @@ static void cui__edit_follow_caret(cui__edit_frame *c, const cui__edit_result *r
 /** Report focus loss in the same frame so a second Escape can reach a dialog. */
 static cui__edit_result cui__edit_logic(cui_ctx *ui, cui_id id, cui_edit_state *e, char *buf, size_t cap,
                                         bool multiline, bool password, bool read_only, cui_rect area,
-                                        cui_font font, float size, float line_h, cui_interact r) {
+                                        cui_font font, float size, float line_h, cui_interact r, bool area_rtl) {
     cui__edit_result res;
     memset(&res, 0, sizeof res);
     int len = (int)strlen(buf);
     if (e->cursor > len) e->cursor = len;
     if (e->anchor > len) e->anchor = len;
+    (void)area_rtl;
     bool focused = ui->focus == id;
     if (focused && !e->had_focus) res.gained = true;
     if (!focused && e->had_focus) res.blurred = true;
@@ -68354,6 +68765,10 @@ static cui__edit_result cui__edit_logic(cui_ctx *ui, cui_id id, cui_edit_state *
     c.area = area; c.font = font; c.size = size; c.line_h = line_h;
     c.measure.font = font; c.measure.size = size; c.measure.password = password;
     if (multiline) c.nlines = cui__edit_lines(ui, font, size, buf, len, area.w, password, &c.lines);
+#ifdef CUI_TEXT_SHAPING
+    c.area_rtl = area_rtl;
+    if (!multiline && !password) cui__field_model(ui, buf, len, area_rtl, font, size, &c.fl);
+#endif
 
     cui__edit_pointer(&c, r);
     if (!ui->mdown[0]) e->selecting = false;
@@ -68443,8 +68858,13 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
     float line_h = size * (size > 18 ? 1.3f : 1.5f);
     cui_rect area = cui__prev_rect(ui, area_id);
     bool password = o->password && !e->show_password;
+#ifdef CUI_TEXT_SHAPING
+    bool area_rtl = cui__prev_rtl(ui, area_id);
+#else
+    bool area_rtl = false;
+#endif
     cui__edit_result er = cui__edit_logic(ui, id, e, buf, cap, multiline, password, o->read_only || disabled, area,
-                                          font, size, line_h, rf);
+                                          font, size, line_h, rf, area_rtl);
     float wheel = multiline && !disabled && area.h > 0 ? cui__take_vertical_wheel(ui, area_id) : 0;
     if (wheel != 0) {
         /* wheel scrolls the text whether or not the field has focus */
@@ -71269,14 +71689,6 @@ static void cui__paint_log_row(cui_ctx *ui, cui_node *n, void *data) {
         const char *m = cui__frame_printf(ui, "  ... %d more bytes", p->more);
         cui__draw_text_line(ui, CUI_FONT_MONO, c->size, x + w, ty, c->muted, m, -1, true);
     }
-}
-
-/* cut at a character boundary */
-static int cui__utf8_cut(const char *s, int len, int max) {
-    if (len <= max) return len;
-    int n = max;
-    while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) n--;
-    return n;
 }
 
 static void cui__log_view_ex_body(cui_ctx *ui, const char *id_str, cui_log_buffer *buf, const cui_log_view_opts *o);
@@ -75097,6 +75509,7 @@ typedef struct {
     const char *format;
     cui_color up, down;
     cui_id wheel; bool wheel_on;
+    float focus;                       /* keyboard focus ring alpha, drawn by the chart's own paint */
     cui__tip tip;
 } cui__cs_paint;
 
@@ -75220,6 +75633,7 @@ static void cui__paint_candles(cui_ctx *ui, cui_node *n, void *data) {
             cui__draw_text_at(ui, CUI_FONT_MEDIUM, fs, tag.x + 5, p->hover_y, CUI__AT_LEFT, cui_alpha(CUI_C(ui, BACKGROUND), p->tip.alpha), s, true);
         }
     }
+    if (p->focus > 0.01f) cui__draw_focus_ring(ui, r, n->radius, p->focus);
     cui__tip_draw(ui, &p->tip);
 }
 
@@ -75398,9 +75812,9 @@ int cui_candlestick_ex(cui_ctx *ui, const char *id_str, const cui_candle *candle
                                                                       (double)(c->volume >= 1e6f ? c->volume / 1e6f : c->volume >= 1e4f ? c->volume / 1e3f : c->volume)), cui__rgba(0, 0, 0, 0));
     }
     if (r.hovered && !r.active) cui__set_cursor(ui, CUI_CURSOR_ARROW);
+    p->focus = r.focus_visible ? 1.0f : 0.0f;   /* cui__focus_ring would replace the chart's paint */
     int node = cui__viz_node(ui, id, o->width.kind ? o->width : CUI_FILL, CUI_PX(h), cui__paint_candles, p, hover >= 0);
     cui__mark_interactive(ui, node, CUI_IF_FOCUSABLE);
-    cui__focus_ring(ui, node, r.focus_visible ? 1.0f : 0.0f);
     return hover;
 }
 
@@ -77932,8 +78346,13 @@ static void *cui__sw_thread(void *p) { cui__sw_run(p); return NULL; }
 static void cui__sw_paint_rect(cui_sw_renderer *r, const cui_draw_data *dd, void *pixels, int width, int height, int stride, cui_sw_format fmt,
                                int x0, int y0, int x1, int y1) {
     cui_color cc = dd->clear_color;
-    uint8_t c4[4] = { cc.r, cc.g, cc.b, 255 };
-    if (fmt == CUI_SW_BGRA) { c4[0] = cc.b; c4[2] = cc.r; }
+    /* The destination is premultiplied, so a translucent clear is too. */
+    uint8_t a = cc.a;
+    uint8_t cr = (uint8_t)((cc.r * a + 127) / 255);
+    uint8_t cg = (uint8_t)((cc.g * a + 127) / 255);
+    uint8_t cb = (uint8_t)((cc.b * a + 127) / 255);
+    uint8_t c4[4] = { cr, cg, cb, a };
+    if (fmt == CUI_SW_BGRA) { c4[0] = cb; c4[2] = cr; }
     for (int y = y0; y < y1; y++) {
         uint8_t *row = (uint8_t *)pixels + (size_t)y * (size_t)stride + (size_t)x0 * 4;
         for (int x = 0, n = x1 - x0; x < n; x++) memcpy(row + (size_t)x * 4, c4, 4);
@@ -80210,7 +80629,10 @@ void cui_gl_render(cui_gl_renderer *r, const cui_draw_data *dd, bool clear) {
     int W = dd->width_px, H = dd->height_px;
     r->gl.Viewport(0, 0, W, H);
     if (clear) {
-        r->gl.ClearColor(dd->clear_color.r / 255.0f, dd->clear_color.g / 255.0f, dd->clear_color.b / 255.0f, 1.0f);
+        /* The surface is premultiplied, so a translucent clear is too. */
+        float ca = dd->clear_color.a / 255.0f;
+        r->gl.ClearColor(dd->clear_color.r / 255.0f * ca, dd->clear_color.g / 255.0f * ca,
+                         dd->clear_color.b / 255.0f * ca, ca);
         r->gl.Clear(GL_COLOR_BUFFER_BIT_);
     }
     if (dd->index_count == 0) return;
@@ -80280,6 +80702,17 @@ void cui_gl_read_pixels(cui_gl_renderer *r, int w, int h, void *rgba) {
 struct cui_app {
     cui_ctx *ui;
     cui_app_desc desc;
+    struct {
+        cui_window_backdrop initial;   /* requested at creation; the backend may choose an alpha-capable surface */
+        bool opt_in;                   /* created with the explicit backdrop API, even for NONE */
+        bool software_presenter;       /* the chosen native window presents software frames */
+        cui_window_backdrop active;
+        cui_window_backdrop pending;    /* NONE unless a backend deferred activation */
+        uint8_t opacity;                /* used only by TRANSLUCENT */
+        /* Optional: switch the native window and return the role actually applied (NONE on
+         * opaque fallback). The shared loop sets the clear alpha and schedules presentation. */
+        cui_window_backdrop (*apply)(cui_app *app, cui_window_backdrop role);
+    } backdrop;
     char title[256];
     cui_gl_renderer *gl;
     cui_sw_renderer *sw;
@@ -80291,6 +80724,7 @@ struct cui_app {
     bool in_frame;
     bool presented_once;
     bool force_present;       /* software: the window needs the whole picture again (exposed, resized) */
+    bool discard_frame;       /* a native frame change invalidated this frame's viewport */
     double last_time;
     double last_present;
     double hz, hz_checked;     /* display refresh rate (60 when the backend cannot tell) and when it was asked */
@@ -80302,7 +80736,8 @@ struct cui_app {
     void *frame_user;
     bool in_live_resize;
     void *plat;                /* backend state */
-    bool title_bar;            /* desc.custom_title_bar took effect: the system's title bar is gone */
+    bool title_bar;            /* the app draws the caption instead of the system */
+    bool (*set_custom_title_bar)(cui_app *app, bool custom);   /* optional window-thread frame change */
     char *clipboard;           /* last clipboard string handed to CUI */
     const char *screenshot_path;  /* CUI_SCREENSHOT: save a PNG and quit */
     int screenshot_frames;
@@ -80335,6 +80770,7 @@ bool cui__plat_file_dialog(cui_app *app, const cui_file_dialog_opts *o, char *ou
 bool cui__plat_open_url(const char *url);
 
 /* Shared helpers for backends. */
+void cui__app_set_applied_backdrop(cui_app *app, cui_window_backdrop role);
 void cui__app_render(cui_app *app);                   /* end frame (if open), render, present */
 void cui__app_live_frame(cui_app *app);               /* run one frame from inside a resize loop */
 void cui__app_set_clipboard_cache(cui_app *app, const char *utf8);
@@ -80394,10 +80830,17 @@ static void cui__app_make_software(cui_app *app) {
     cui_set_renderer(app->ui, &iface);
 }
 
-cui_app *cui_app_create(const cui_app_desc *desc) {
+static bool cui__app_known_backdrop(cui_window_backdrop role) {
+    return role >= CUI_BACKDROP_NONE && role <= CUI_BACKDROP_POPOVER;
+}
+
+static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t opacity, bool opt_in) {
     cui_app *app = calloc(1, sizeof *app);
     if (!app) return NULL;
     if (desc) app->desc = *desc;
+    app->backdrop.opt_in = opt_in && cui__app_known_backdrop(backdrop);
+    app->backdrop.initial = cui__app_known_backdrop(backdrop) ? backdrop : CUI_BACKDROP_NONE;
+    app->backdrop.opacity = opacity;
     cui_app_desc *d = &app->desc;
     if (!d->title) d->title = "CUI";
     snprintf(app->title, sizeof app->title, "%s", d->title);
@@ -80460,7 +80903,8 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
         if (!app->gpu) fprintf(stderr, "cui: the %s renderer is unavailable\n", CUI__APP_GPU_NAME);
     }
 #endif
-    bool want_gl = !app->gpu && d->renderer != CUI_RENDERER_SOFTWARE && !cui__env_is("CUI_RENDERER", "software");
+    bool want_gl = !app->gpu && !app->backdrop.software_presenter && d->renderer != CUI_RENDERER_SOFTWARE &&
+                   !cui__env_is("CUI_RENDERER", "software");
     if (want_gl && cui__plat_gl_create(app, !d->no_vsync)) {
         app->gl = cui_gl_create(cui__plat_gl_proc);
         /* OpenGL drawn on the CPU (a virtual machine, a remote session) costs several times
@@ -80486,6 +80930,8 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
         if (d->renderer == CUI_RENDERER_OPENGL) fprintf(stderr, "cui: OpenGL unavailable, using the software renderer\n");
         cui__app_make_software(app);
     }
+    /* Apply before showing the window, now that the backend knows the renderer. */
+    (void)cui_app_set_backdrop(app, app->backdrop.initial);
     cui_platform_iface pi;
     memset(&pi, 0, sizeof pi);
     pi.user = app;
@@ -80511,6 +80957,14 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
     if (!d->hidden) cui__plat_show(app);
     cui__current_app = app;
     return app;
+}
+
+cui_app *cui_app_create(const cui_app_desc *desc) {
+    return cui__app_create(desc, CUI_BACKDROP_NONE, 0, false);
+}
+
+cui_app *cui_app_create_with_backdrop(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t opacity) {
+    return cui__app_create(desc, backdrop, opacity, true);
 }
 
 void cui_app_destroy(cui_app *app) {
@@ -80549,6 +81003,55 @@ void cui_app_set_title(cui_app *app, const char *title) {
     if (!app) return;
     snprintf(app->title, sizeof app->title, "%s", title ? title : "");
     cui__plat_set_title(app, app->title);
+    app->force_present = true;   /* a layered title bar is part of the presented frame */
+    cui_request_redraw(app->ui);
+}
+
+bool cui_app_custom_title_bar(cui_app *app) {
+    app = cui__app_or_current(app);
+    return app && app->title_bar;
+}
+
+bool cui_app_set_custom_title_bar(cui_app *app, bool custom) {
+    app = cui__app_or_current(app);
+    if (!app || !app->set_custom_title_bar || !app->set_custom_title_bar(app, custom)) return false;
+    app->force_present = true;
+    cui_request_redraw(app->ui);
+    return true;
+}
+
+void cui__app_set_applied_backdrop(cui_app *app, cui_window_backdrop role) {
+    app->backdrop.active = role;
+    app->force_present = true;   /* even a failed switch can change native presentation state */
+    cui_request_redraw(app->ui);
+}
+
+bool cui_app_set_backdrop(cui_app *app, cui_window_backdrop backdrop) {
+    app = cui__app_or_current(app);
+    if (!app || !cui__app_known_backdrop(backdrop)) return false;
+    if (backdrop == app->backdrop.active && app->backdrop.pending == CUI_BACKDROP_NONE) return true;
+    if (!app->backdrop.apply) return false;   /* an opaque-only backend starts and stays at NONE */
+    app->backdrop.pending = CUI_BACKDROP_NONE;
+    cui_window_backdrop applied = app->backdrop.apply(app, backdrop);
+    cui__app_set_applied_backdrop(app, applied);
+    return applied == backdrop;
+}
+
+cui_window_backdrop cui_app_backdrop(cui_app *app) {
+    app = cui__app_or_current(app);
+    return app ? app->backdrop.active : CUI_BACKDROP_NONE;
+}
+
+void cui_app_set_backdrop_opacity(cui_app *app, uint8_t opacity) {
+    app = cui__app_or_current(app);
+    if (!app || app->backdrop.opacity == opacity) return;
+    app->backdrop.opacity = opacity;
+    if (app->backdrop.active == CUI_BACKDROP_TRANSLUCENT) cui_request_redraw(app->ui);
+}
+
+uint8_t cui_app_backdrop_opacity(cui_app *app) {
+    app = cui__app_or_current(app);
+    return app ? app->backdrop.opacity : 0;
 }
 
 void cui_app_set_size(cui_app *app, int w, int h) { app = cui__app_or_current(app); if (app) cui__plat_set_size(app, w, h); }
@@ -80584,12 +81087,24 @@ void cui__app_set_clipboard_cache(cui_app *app, const char *utf8) {
     if (app->clipboard) memcpy(app->clipboard, utf8, n + 1);
 }
 
+/* What the renderers draw: the backdrop decides the alpha of the background, and without one it
+ * stays opaque whatever alpha the theme's background has, as before backdrops. The software and
+ * OpenGL renderers clear premultiplied, so 255 draws the theme's color unchanged. */
+static cui_draw_data cui__app_draw_data(const cui_app *app) {
+    cui_draw_data frame = *cui_get_draw_data(app->ui);
+    cui_window_backdrop role = app->backdrop.active;
+    frame.clear_color.a = role == CUI_BACKDROP_NONE ? 255 : role == CUI_BACKDROP_TRANSLUCENT ? app->backdrop.opacity : 0;
+    return frame;
+}
+
 void cui__app_render(cui_app *app) {
     if (app->in_frame) {
         cui_end_frame(app->ui);
         app->in_frame = false;
     }
-    const cui_draw_data *dd = cui_get_draw_data(app->ui);
+    if (app->discard_frame) return;
+    cui_draw_data frame = cui__app_draw_data(app);
+    const cui_draw_data *dd = &frame;
     int w = dd->width_px, h = dd->height_px;
     if (w <= 0 || h <= 0) return;
 #if CUI__APP_GPU
@@ -80616,9 +81131,10 @@ void cui__app_render(cui_app *app) {
         cui_sw_render(app->sw, dd, app->sw_pixels, w, h, w * 4, CUI_SW_BGRA);
         int dx, dy, dw, dh;
         bool changed = cui_sw_last_damage(app->sw, &dx, &dy, &dw, &dh);
-        if (app->force_present || !app->presented_once || (changed && !cui__plat_present_part(app, app->sw_pixels, w, h, w * 4, dx, dy, dw, dh)))
+        bool full = app->force_present || !app->presented_once;
+        app->force_present = false;   /* the presenter can request a retry on the next redraw */
+        if (full || (changed && !cui__plat_present_part(app, app->sw_pixels, w, h, w * 4, dx, dy, dw, dh)))
             cui__plat_present(app, app->sw_pixels, w, h, w * 4);
-        app->force_present = false;
     }
     app->presented_once = true;
     app->last_present = cui__plat_now();
@@ -80634,13 +81150,14 @@ static void cui__app_begin(cui_app *app) {
     app->last_time = now;
     if (dt <= 0) dt = 1.0f / 120.0f;
     cui_begin_frame(app->ui, dt);
+    app->discard_frame = false;
     app->in_frame = true;
 }
 
 bool cui_app_frame(cui_app *app) {
     if (app->in_frame) {
         cui__app_render(app);
-        if (app->screenshot_path && ++app->frames >= app->screenshot_frames) {
+        if (!app->discard_frame && app->screenshot_path && ++app->frames >= app->screenshot_frames) {
             const cui_draw_data *dd = cui_get_draw_data(app->ui);
             int w = dd->width_px, h = dd->height_px;
             unsigned char *px = malloc((size_t)w * (size_t)h * 4);
@@ -80713,8 +81230,7 @@ void cui__app_live_frame(cui_app *app) {
     app->in_live_resize = false;
 }
 
-int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user), void *user) {
-    cui_app *app = cui_app_create(desc);
+static int cui__app_run(cui_app *app, void (*frame)(cui_ctx *ui, void *user), void *user) {
     if (!app) return 1;
     app->frame_cb = frame;
     app->frame_user = user;
@@ -80725,8 +81241,18 @@ int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user)
     return 0;
 }
 
+int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user), void *user) {
+    return cui__app_run(cui_app_create(desc), frame, user);
+}
+
+int cui_app_run_with_backdrop(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t opacity,
+                              void (*frame)(cui_ctx *ui, void *user), void *user) {
+    return cui__app_run(cui_app_create_with_backdrop(desc, backdrop, opacity), frame, user);
+}
+
 /** Renders a complete screenshot of the current UI. */
 bool cui_app_screenshot(cui_app *app, void *rgba, int width, int height) {
+    if (app->discard_frame) return false;
     const cui_draw_data *dd = cui_get_draw_data(app->ui);
     if (width < dd->width_px || height < dd->height_px || !rgba) return false;
 #if CUI__APP_GPU
@@ -80746,7 +81272,8 @@ bool cui_app_screenshot(cui_app *app, void *rgba, int width, int height) {
     }
 #endif
     if (app->in_frame) cui__app_render(app);
-    dd = cui_get_draw_data(app->ui);
+    cui_draw_data frame = cui__app_draw_data(app);
+    dd = &frame;
     int w = dd->width_px, h = dd->height_px;
     if (app->gl) {
         /* re-render without swapping so the back buffer holds the frame */
@@ -81903,6 +82430,30 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
 #include <windowsx.h>
 #include <shellapi.h>
 #include <imm.h>
+#include <dwmapi.h>
+
+/* ==== src/platform/cui_win32_composition.h ==== */
+/* Private Win32 presenter for premultiplied software frames. */
+#ifndef CUI__WIN32_COMPOSITION_H
+#define CUI__WIN32_COMPOSITION_H
+
+#include <stdbool.h>
+#include <windows.h>
+
+#ifndef WS_EX_NOREDIRECTIONBITMAP
+#define WS_EX_NOREDIRECTIONBITMAP 0x00200000L
+#endif
+
+typedef struct cui__win32_comp cui__win32_comp;
+cui__win32_comp *cui__win32_comp_create(HWND hwnd, int width, int height);
+void cui__win32_comp_destroy(cui__win32_comp *c);
+bool cui__win32_comp_blur(cui__win32_comp *c, bool enabled);
+bool cui__win32_comp_blur_attached(const cui__win32_comp *c);
+bool cui__win32_comp_update_blur(cui__win32_comp *c);   /* attach or resize blur after presenting the foreground */
+bool cui__win32_comp_present(cui__win32_comp *c, const void *pixels, int width, int height,
+                             int stride, int radius, bool round_top);
+
+#endif
 
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0
@@ -81918,16 +82469,42 @@ typedef HRESULT (WINAPI *PFN_SetProcessDpiAwareness)(int);
 typedef UINT (WINAPI *PFN_GetDpiForWindow)(HWND);
 typedef BOOL (WINAPI *PFN_AdjustWindowRectExForDpi)(LPRECT, DWORD, BOOL, DWORD, UINT);
 typedef int (WINAPI *PFN_GetSystemMetricsForDpi)(int, UINT);
-typedef HRESULT (WINAPI *PFN_DwmSetWindowAttribute)(HWND, DWORD, LPCVOID, DWORD);
+typedef struct cui__win32_accent { int state, flags, color, animation; } cui__win32_accent;
+typedef struct cui__win32_composition { int attribute; void *data; SIZE_T size; } cui__win32_composition;
+typedef BOOL (WINAPI *PFN_SetWindowCompositionAttribute)(HWND, cui__win32_composition *);
 typedef HANDLE (WINAPI *PFN_CreateWaitableTimerExW)(LPSECURITY_ATTRIBUTES, LPCWSTR, DWORD, DWORD);
+
+#ifndef PFD_SUPPORT_COMPOSITION
+#define PFD_SUPPORT_COMPOSITION 0x00008000
+#endif
+
+#ifndef DWMWA_SYSTEMBACKDROP_TYPE
+#define CUI__DWMWA_SYSTEMBACKDROP_TYPE 38
+#else
+#define CUI__DWMWA_SYSTEMBACKDROP_TYPE DWMWA_SYSTEMBACKDROP_TYPE
+#endif
+#ifndef DWMWA_MICA_EFFECT
+#define CUI__DWMWA_MICA_EFFECT 1029
+#else
+#define CUI__DWMWA_MICA_EFFECT DWMWA_MICA_EFFECT
+#endif
+/* Values of DWM_SYSTEMBACKDROP_TYPE on Windows 11 22H2 and later. */
+#define CUI__DWMSBT_NONE 1
+#define CUI__DWMSBT_MAINWINDOW 2
+#define CUI__DWMSBT_TRANSIENTWINDOW 3
+#define CUI__DWMSBT_TABBEDWINDOW 4
 
 #define WGL_CONTEXT_MAJOR_VERSION_ARB_ 0x2091
 #define WGL_CONTEXT_MINOR_VERSION_ARB_ 0x2092
 #define WGL_CONTEXT_PROFILE_MASK_ARB_ 0x9126
 #define WGL_CONTEXT_CORE_PROFILE_BIT_ARB_ 0x0001
 
+enum { CUI__WIN32_CORNER_DIP = 8, CUI__WIN32_MAX_CORNER = 64 };
+
 typedef struct {
     HWND hwnd;
+    cui__win32_comp *composition;
+    bool composition_retry;   /* one automatic retry per run of failed presents */
     HDC hdc;
     HGLRC glrc;
     int width, height;     /* client pixels */
@@ -81942,8 +82519,22 @@ typedef struct {
     bool in_size_move;
     double transition_until;   /* a DWM maximize, minimize or restore animation runs until then */
     bool swap_fast, vsync;     /* the swap interval is 0 for that animation; vsync as the app asked */
+    bool legacy_mica;      /* the window has the Windows 11 21H2 Mica attribute set */
     PFN_wglSwapIntervalEXT set_swap_interval;
     BITMAPINFO bmi;
+    HBITMAP alpha_bitmap;      /* 32-bpp DIB section used to present with alpha over a system backdrop */
+    HDC alpha_dc;
+    HGDIOBJ alpha_old;
+    void *alpha_bits;
+    int alpha_width, alpha_height;   /* the DIB's size in pixels; it is remade when the window changes size */
+    uint8_t *scratch;          /* a GL frame read back for a layered window */
+    size_t scratch_size;
+    bool gl_composed;          /* the GL pixel format keeps alpha and composes with DWM */
+    struct {
+        int width, height, radius;
+        bool updating;
+        int inset[CUI__WIN32_MAX_CORNER];   /* how far each corner row is clipped at both ends */
+    } shape;
     HANDLE timer;          /* timed waits: high resolution where Windows has it (10 1803 and later) */
     int frame_dark;        /* the theme the system's frame was last set to: 1 dark, 0 light, -1 not yet */
 } cui__win32;
@@ -81954,6 +82545,11 @@ static PFN_AdjustWindowRectExForDpi cui__AdjustWindowRectExForDpi;
 static PFN_GetSystemMetricsForDpi cui__GetSystemMetricsForDpi;
 
 static cui__win32 *cui__w(cui_app *app) { return app->plat; }
+static void cui__win32_alpha_dib_release(cui__win32 *w);
+static uint8_t *cui__win32_scratch(cui__win32 *w, size_t size);
+static bool cui__win32_alpha_dib(cui_app *app, int width, int height);
+static bool cui__win32_present_layered(cui_app *app, const void *bgra, int width, int height, int stride);
+static bool cui__win32_set_backdrop_frame(cui_app *app, bool layered, bool material);
 
 double cui__plat_now(void) {
     static LARGE_INTEGER freq;
@@ -82007,16 +82603,120 @@ static float cui__win32_window_scale(HWND hwnd) {
 }
 
 static void cui__win32_dark_titlebar(HWND hwnd, bool dark) {
-    static PFN_DwmSetWindowAttribute set;
+    BOOL v = dark ? TRUE : FALSE;
+    if (FAILED(DwmSetWindowAttribute(hwnd, 20, &v, sizeof v))) DwmSetWindowAttribute(hwnd, 19, &v, sizeof v);
+}
+
+/* An Acrylic accent, unlike the system backdrop types, can keep blurring when
+ * unfocused. It uses the same layered presentation as translucency. */
+static bool cui__win32_legacy_acrylic(HWND hwnd, bool enable, bool dark) {
+    static PFN_SetWindowCompositionAttribute set;
     static bool tried;
     if (!tried) {
         tried = true;
-        HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
-        if (dwm) set = (PFN_DwmSetWindowAttribute)(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        if (user32)
+            set = (PFN_SetWindowCompositionAttribute)(void *)GetProcAddress(user32, "SetWindowCompositionAttribute");
     }
-    if (!set) return;
-    BOOL v = dark ? TRUE : FALSE;
-    if (FAILED(set(hwnd, 20, &v, sizeof v))) set(hwnd, 19, &v, sizeof v);
+    if (!set) return false;
+    cui__win32_accent accent;
+    memset(&accent, 0, sizeof accent);
+    if (enable) {
+        accent.state = 4;          /* ACCENT_ENABLE_ACRYLICBLURBEHIND */
+        accent.color = dark ? 0x66000000 : 0x66FFFFFF;   /* ABGR: the theme's tint */
+    }
+    cui__win32_composition data;
+    data.attribute = 19;           /* WCA_ACCENT_POLICY */
+    data.data = &accent;
+    data.size = sizeof accent;
+    return set(hwnd, &data) != FALSE;
+}
+
+static bool cui__win32_set_material(cui__win32 *w, int type) {
+    if (w->legacy_mica && type != CUI__DWMSBT_MAINWINDOW) {
+        /* Reset the attribute itself: removing the glass margins does not disable Mica. */
+        BOOL mica = FALSE;
+        if (SUCCEEDED(DwmSetWindowAttribute(w->hwnd, CUI__DWMWA_MICA_EFFECT, &mica, sizeof mica)))
+            w->legacy_mica = false;
+    }
+    if (SUCCEEDED(DwmSetWindowAttribute(w->hwnd, CUI__DWMWA_SYSTEMBACKDROP_TYPE, &type, sizeof type))) return true;
+    if (type != CUI__DWMSBT_MAINWINDOW) return type == CUI__DWMSBT_NONE;
+    BOOL mica = TRUE;   /* Windows 11 21H2, before SYSTEMBACKDROP_TYPE */
+    w->legacy_mica = SUCCEEDED(DwmSetWindowAttribute(w->hwnd, CUI__DWMWA_MICA_EFFECT, &mica, sizeof mica));
+    return w->legacy_mica;
+}
+
+static bool cui__win32_layered(HWND hwnd) { return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0; }
+
+static bool cui__win32_is_layered_backdrop(cui_window_backdrop backdrop) {
+    return backdrop == CUI_BACKDROP_TRANSLUCENT || backdrop == CUI_BACKDROP_BLUR_ALWAYS;
+}
+
+static bool cui__win32_software_glass(const cui_app *app) {
+    const cui__win32 *w = app->plat;
+    return app->sw && w && !w->composition && app->backdrop.active != CUI_BACKDROP_NONE &&
+           !cui__win32_is_layered_backdrop(app->backdrop.active);
+}
+
+static cui_window_backdrop cui__win32_set_backdrop(cui_app *app, cui_window_backdrop backdrop) {
+    cui__win32 *w = cui__w(app);
+    if (w->composition) {
+        int type = CUI__DWMSBT_NONE;
+        if (backdrop == CUI_BACKDROP_WINDOW) type = CUI__DWMSBT_MAINWINDOW;
+        else if (backdrop == CUI_BACKDROP_SIDEBAR) type = CUI__DWMSBT_TABBEDWINDOW;
+        else if (backdrop == CUI_BACKDROP_POPOVER || backdrop == CUI_BACKDROP_BLUR) type = CUI__DWMSBT_TRANSIENTWINDOW;
+        bool always = backdrop == CUI_BACKDROP_BLUR_ALWAYS;
+        if (!always) (void)cui__win32_comp_blur(w->composition, false);
+        if (SUCCEEDED(DwmSetWindowAttribute(w->hwnd, CUI__DWMWA_SYSTEMBACKDROP_TYPE, &type, sizeof type))) {
+            if (!always) return backdrop;
+            if (cui__win32_comp_blur(w->composition, true)) {
+                if (cui__win32_comp_blur_attached(w->composition)) return backdrop;
+                app->backdrop.pending = backdrop;
+                return CUI_BACKDROP_NONE;
+            }
+        }
+        if (always) (void)cui__win32_comp_blur(w->composition, false);
+        type = CUI__DWMSBT_NONE;
+        DwmSetWindowAttribute(w->hwnd, CUI__DWMWA_SYSTEMBACKDROP_TYPE, &type, sizeof type);
+        return CUI_BACKDROP_NONE;
+    }
+    /* An opaque swapchain or GL format cannot preserve the frame's alpha. */
+    if (app->gpu || (app->gl && !w->gl_composed)) backdrop = CUI_BACKDROP_NONE;
+    if (backdrop == app->backdrop.active) return backdrop;
+
+    HWND hwnd = w->hwnd;
+    bool always = backdrop == CUI_BACKDROP_BLUR_ALWAYS;
+    bool dark = cui_get_theme_mode(app->ui) == CUI_THEME_DARK;
+    MARGINS margins = {0};
+    bool layered = cui__win32_is_layered_backdrop(backdrop);
+    if (!cui__win32_set_backdrop_frame(app, layered, backdrop != CUI_BACKDROP_NONE && !layered))
+        return app->backdrop.active;   /* the previous material is still installed */
+    if (app->backdrop.active == CUI_BACKDROP_BLUR_ALWAYS && !always)
+        (void)cui__win32_legacy_acrylic(hwnd, false, dark);
+    cui__win32_dark_titlebar(hwnd, dark);
+    w->frame_dark = dark;
+
+    int type = CUI__DWMSBT_NONE;
+    if (backdrop == CUI_BACKDROP_WINDOW) type = CUI__DWMSBT_MAINWINDOW;
+    else if (backdrop == CUI_BACKDROP_SIDEBAR) type = CUI__DWMSBT_TABBEDWINDOW;
+    else if (backdrop == CUI_BACKDROP_POPOVER || backdrop == CUI_BACKDROP_BLUR) type = CUI__DWMSBT_TRANSIENTWINDOW;
+    if (backdrop != CUI_BACKDROP_NONE)
+        margins.cxLeftWidth = margins.cxRightWidth = margins.cyTopHeight = margins.cyBottomHeight = -1;
+    HRESULT extended = DwmExtendFrameIntoClientArea(hwnd, &margins);
+    if ((type != CUI__DWMSBT_NONE && FAILED(extended)) || !cui__win32_set_material(w, type)) goto opaque;
+    if (always && !cui__win32_legacy_acrylic(hwnd, true, dark)) goto opaque;
+    return backdrop;
+
+opaque:
+    /* Clear any partially applied material. If the frame rollback leaves a
+     * layered HWND, keep presenting with per-pixel alpha instead of GDI or a swap. */
+    if (always) (void)cui__win32_legacy_acrylic(hwnd, false, dark);
+    margins = (MARGINS){0};
+    (void)cui__win32_set_material(w, CUI__DWMSBT_NONE);
+    DwmExtendFrameIntoClientArea(hwnd, &margins);
+    if (!cui__win32_set_backdrop_frame(app, false, false) && cui__win32_layered(hwnd))
+        return CUI_BACKDROP_TRANSLUCENT;
+    return CUI_BACKDROP_NONE;
 }
 
 /* The system's title bar and frame follow the app's theme: also when the app switches it with
@@ -82027,6 +82727,8 @@ static void cui__win32_sync_frame_theme(cui_app *app) {
     if (!w || !w->hwnd || dark == w->frame_dark) return;
     w->frame_dark = dark;
     cui__win32_dark_titlebar(w->hwnd, dark != 0);
+    if (!w->composition && app->backdrop.active == CUI_BACKDROP_BLUR_ALWAYS)
+        (void)cui__win32_legacy_acrylic(w->hwnd, true, dark != 0);
 }
 
 static int cui__win32_mods(void) {
@@ -82211,9 +82913,159 @@ static RECT cui__win32_frame_at(bool title_bar, DWORD style, UINT dpi) {
     return r;
 }
 
-/* The frame around the window's content at its DPI. */
+static int cui__win32_visible_border(HWND hwnd) {
+    UINT border = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, 37 /* DWMWA_VISIBLE_FRAME_BORDER_THICKNESS */, &border, sizeof border)))
+        return (int)border;
+    return 1;
+}
+
+/* The frame around the window's content at its DPI, in the normal state. */
 static RECT cui__win32_frame(cui_app *app, HWND hwnd) {
-    return cui__win32_frame_at(app->title_bar, (DWORD)GetWindowLongW(hwnd, GWL_STYLE), cui__win32_dpi(hwnd));
+    if (cui__win32_layered(hwnd)) return (RECT){0};
+    RECT r = cui__win32_frame_at(app->title_bar, (DWORD)GetWindowLongW(hwnd, GWL_STYLE), cui__win32_dpi(hwnd));
+    if (app->title_bar && cui__w(app)->composition) r.top = -cui__win32_visible_border(hwnd);
+    return r;
+}
+
+static bool cui__win32_set_style(HWND hwnd, int index, LONG_PTR value) {
+    SetLastError(0);   /* zero can be the previous style, not an error */
+    return SetWindowLongPtrW(hwnd, index, value) != 0 || GetLastError() == 0;
+}
+
+/* SetWindowRgn sends position messages synchronously. Don't let a frame drawn
+ * from one of those messages try to install the region again. */
+static bool cui__win32_set_region(cui__win32 *w, HRGN region) {
+    if (w->shape.updating) return false;
+    w->shape.updating = true;
+    bool applied = SetWindowRgn(w->hwnd, region, FALSE) != 0;
+    w->shape.updating = false;
+    return applied;
+}
+
+/* Full-window glass can paint a duplicate caption even after WM_NCCALCSIZE
+ * removed it. Keep WS_DLGFRAME for sizing, but drop the WS_BORDER half of
+ * WS_CAPTION. A composition window does not extend its glass this way. */
+static LONG_PTR cui__win32_caption_style(LONG_PTR style, bool custom, bool glass) {
+    return custom && glass ? style & ~(LONG_PTR)WS_BORDER : style | WS_CAPTION;
+}
+
+/* A backdrop change moves the content rectangle: from an ordinary window with
+ * frame bands to one that fills its bounds, or back. Relying on WM_NCCALCSIZE
+ * leaves DWM recomposing from stale pixels, which flashes and can show stale
+ * bars; resize the window instead, keeping the style's sizing metrics and
+ * adjusting the outer size by the frame difference that style implies. */
+
+static bool cui__win32_set_backdrop_frame(cui_app *app, bool layered, bool material) {
+    cui__win32 *w = cui__w(app);
+    HWND hwnd = w->hwnd;
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    LONG_PTR wanted_style = app->title_bar ? cui__win32_caption_style(style, true, material) : style;
+    LONG_PTR wanted_ex = layered ? ex | WS_EX_LAYERED : ex & ~(LONG_PTR)WS_EX_LAYERED;
+    if (wanted_style == style && wanted_ex == ex) return true;
+
+    /* DWM recomposes from the old client image. Replay a completed software
+     * picture if it still fits; GL already has a front image. Neither path
+     * should end or redraw the caller's open UI frame. */
+    int width = w->width, height = w->height;
+    if (!app->discard_frame && app->sw_pixels && width == app->sw_w && height == app->sw_h)
+        cui__plat_present(app, app->sw_pixels, width, height, width * 4);
+    RECT before = cui__win32_frame(app, hwnd), outer;
+    if (!GetWindowRect(hwnd, &outer)) return false;
+    WINDOWPLACEMENT saved = { .length = sizeof saved };
+    bool has_restore_rect = IsZoomed(hwnd) || IsIconic(hwnd);
+    if (has_restore_rect && !GetWindowPlacement(hwnd, &saved)) return false;
+    if (wanted_style != style && !cui__win32_set_style(hwnd, GWL_STYLE, wanted_style)) return false;
+    if (wanted_ex != ex && !cui__win32_set_style(hwnd, GWL_EXSTYLE, wanted_ex)) {
+        if (wanted_style != style) (void)cui__win32_set_style(hwnd, GWL_STYLE, style);
+        return false;
+    }
+
+    /* Keep the client size and position when the surrounding frame comes or goes.
+     * If maximized or minimized, adjust the rectangle the window restores to. */
+    RECT after = cui__win32_frame(app, hwnd);
+    RECT target = has_restore_rect ? saved.rcNormalPosition : outer;
+    target.left += after.left - before.left;
+    target.top += after.top - before.top;
+    target.right += after.right - before.right;
+    target.bottom += after.bottom - before.bottom;
+    UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+    bool placement_changed = false;
+    if (has_restore_rect) {
+        flags |= SWP_NOMOVE | SWP_NOSIZE;
+        if (!EqualRect(&target, &saved.rcNormalPosition)) {
+            WINDOWPLACEMENT placement = saved;
+            placement.rcNormalPosition = target;
+            if (!SetWindowPlacement(hwnd, &placement)) goto rollback;
+            placement_changed = true;
+        }
+    }
+    if (!layered && w->shape.radius) {
+        if (!cui__win32_set_region(w, NULL)) goto rollback;
+        w->shape.radius = 0;
+    }
+    if (!SetWindowPos(hwnd, NULL, target.left, target.top, target.right - target.left, target.bottom - target.top, flags))
+        goto rollback;
+    if (width != w->width || height != w->height) app->discard_frame = true;
+    return true;
+
+rollback:
+    /* Best effort if the HWND was destroyed during the transition. */
+    if (wanted_style != style) (void)cui__win32_set_style(hwnd, GWL_STYLE, style);
+    if (wanted_ex != ex) (void)cui__win32_set_style(hwnd, GWL_EXSTYLE, ex);
+    if (placement_changed) (void)SetWindowPlacement(hwnd, &saved);
+    (void)SetWindowPos(hwnd, NULL, outer.left, outer.top, outer.right - outer.left, outer.bottom - outer.top, flags);
+    if (width != w->width || height != w->height) app->discard_frame = true;
+    return false;
+}
+
+static bool cui__win32_set_custom_title_bar(cui_app *app, bool custom) {
+    cui__win32 *w = cui__w(app);
+    HWND hwnd = w->hwnd;
+    bool layered = cui__win32_layered(hwnd);
+    if (!custom && layered) return false;
+    if (custom == app->title_bar) return true;
+
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    bool glass = !w->composition && !layered && app->backdrop.active != CUI_BACKDROP_NONE;
+    LONG_PTR wanted = cui__win32_caption_style(style, custom, glass);
+    if (wanted != style && !cui__win32_set_style(hwnd, GWL_STYLE, wanted)) return false;
+
+    /* Keep the same outer rectangle and window state; only the client/caption
+     * boundary changes. WM_NCCALCSIZE reads title_bar synchronously. */
+    int width = w->width, height = w->height;
+    app->title_bar = custom;
+    UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+    if (SetWindowPos(hwnd, NULL, 0, 0, 0, 0, flags)) {
+        /* The caller may still be inside a UI scope. Let it finish, but don't
+         * present the frame from the old viewport (also on GDI and OpenGL). */
+        if (width != w->width || height != w->height) app->discard_frame = true;
+        return true;
+    }
+
+    app->title_bar = !custom;
+    if (wanted != style) (void)cui__win32_set_style(hwnd, GWL_STYLE, style);
+    (void)SetWindowPos(hwnd, NULL, 0, 0, 0, 0, flags);
+    if (width != w->width || height != w->height) app->discard_frame = true;
+    return false;
+}
+
+/* A layered window has no visible native frame. Keep Windows' resize commands,
+ * but put their hit targets just inside the content rather than in a wide band. */
+static LRESULT cui__win32_layered_hit(HWND hwnd, POINT p) {
+    RECT r;
+    GetClientRect(hwnd, &r);
+    if (!PtInRect(&r, p)) return HTNOWHERE;
+    if (IsZoomed(hwnd) || !(GetWindowLongW(hwnd, GWL_STYLE) & WS_THICKFRAME)) return HTCLIENT;
+    UINT dpi = cui__win32_dpi(hwnd);
+    int x = cui__win32_metric(SM_CXSIZEFRAME, dpi), y = cui__win32_metric(SM_CYSIZEFRAME, dpi);
+    int col = p.x < x ? 0 : p.x >= r.right - x ? 2 : 1;
+    int row = p.y < y ? 0 : p.y >= r.bottom - y ? 2 : 1;
+    static const LRESULT hit[3][3] = {
+        { HTTOPLEFT, HTTOP, HTTOPRIGHT }, { HTLEFT, HTCLIENT, HTRIGHT }, { HTBOTTOMLEFT, HTBOTTOM, HTBOTTOMRIGHT }
+    };
+    return hit[row][col];
 }
 
 static bool cui__win32_pointer_over(HWND hwnd) {
@@ -82228,29 +83080,84 @@ static void cui__win32_nc_pointer(cui_app *app, HWND hwnd, LPARAM lp) {
     cui_input_mouse_move(app->ui, (float)p.x / cui__w(app)->scale, (float)p.y / cui__w(app)->scale);
 }
 
-/* The messages that differ while the app draws the title bar (desc.custom_title_bar). Returns
+/* The messages that differ when Windows doesn't draw the title bar. Returns
  * true with *out set when it handled msg. */
-static bool cui__win32_title_bar_message(cui_app *app, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *out) {
+static bool cui__win32_frame_message(cui_app *app, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *out) {
     cui__win32 *w = cui__w(app);
-    if (!app->title_bar || !w || w->scale <= 0) return false;
+    if (!w || w->scale <= 0) return false;
+    bool layered = (msg == WM_NCCALCSIZE || msg == WM_NCHITTEST) && cui__win32_layered(hwnd);
+    if (!app->title_bar && !layered) return false;
     switch (msg) {
+    case WM_NCACTIVATE:
+        if (!wp || !cui__win32_software_glass(app)) return false;
+        *out = DefWindowProcW(hwnd, msg, wp, lp);
+        /* Activation can overwrite the top edge while the next frame is
+         * still pending. Restore the last complete image without drawing. */
+        if (app->presented_once && app->sw_pixels && w->hdc &&
+            w->width == app->sw_w && w->height == app->sw_h && !IsIconic(hwnd))
+            cui__plat_present(app, app->sw_pixels, app->sw_w, app->sw_h, app->sw_w * 4);
+        return true;
+    case WM_WINDOWPOSCHANGING: {
+        WINDOWPOS *p = (WINDOWPOS *)lp;
+        if (!IsZoomed(hwnd) || (p->flags & (SWP_NOMOVE | SWP_NOSIZE)) ||
+            (GetWindowLongW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION) return false;
+        /* Without WS_CAPTION, Windows can maximize to the full monitor instead
+         * of keeping the taskbar clear. Fit the proposed bounds to its work area. */
+        RECT target = { p->x, p->y, p->x + p->cx, p->y + p->cy };
+        MONITORINFO mi = { .cbSize = sizeof mi };
+        if (GetMonitorInfoW(MonitorFromRect(&target, MONITOR_DEFAULTTONEAREST), &mi)) {
+            RECT f = cui__win32_frame(app, hwnd);
+            p->x = mi.rcWork.left + f.left;
+            p->y = mi.rcWork.top - f.bottom;
+            p->cx = mi.rcWork.right + f.right - p->x;
+            p->cy = mi.rcWork.bottom + f.bottom - p->y;
+        }
+        return false;   /* DefWindowProc still validates the size */
+    }
     case WM_NCCALCSIZE: {
         RECT *r = wp ? &((NCCALCSIZE_PARAMS *)lp)->rgrc[0] : (RECT *)lp;
-        RECT f = cui__win32_frame(app, hwnd);
-        r->left -= f.left;
-        r->right -= f.right;
-        r->bottom -= f.bottom;
-        if (IsZoomed(hwnd)) r->top += f.bottom;   /* maximized, the border hangs off the screen */
+        if (layered) {
+            if (IsZoomed(hwnd)) {
+                /* Maximized outer bounds still include the resize frame that hangs
+                 * off-screen. Use the work area, not that frame, for content. */
+                MONITORINFO mi = { .cbSize = sizeof mi };
+                RECT work;
+                if (GetMonitorInfoW(MonitorFromRect(r, MONITOR_DEFAULTTONEAREST), &mi) && IntersectRect(&work, r, &mi.rcWork))
+                    *r = work;
+            }
+        } else {
+            RECT f = cui__win32_frame(app, hwnd);
+            r->left -= f.left;
+            r->right -= f.right;
+            r->bottom -= f.bottom;
+            r->top += IsZoomed(hwnd) ? f.bottom : -f.top;   /* maximized, the border hangs off the screen */
+        }
         *out = 0;
         return true;
     }
     case WM_NCHITTEST: {
-        *out = DefWindowProcW(hwnd, msg, wp, lp);   /* the sizing border on the sides and the bottom */
-        if (*out != HTCLIENT) return true;
         POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        if (w->composition && !IsZoomed(hwnd) && (GetWindowLongW(hwnd, GWL_STYLE) & WS_THICKFRAME)) {
+            RECT r;
+            UINT dpi = cui__win32_dpi(hwnd);
+            int pad = cui__win32_metric(SM_CXPADDEDBORDER, dpi);
+            int x = cui__win32_metric(SM_CXSIZEFRAME, dpi) + pad;
+            int y = cui__win32_metric(SM_CYSIZEFRAME, dpi) + pad;
+            if (GetWindowRect(hwnd, &r) && PtInRect(&r, p)) {
+                int col = p.x < r.left + x ? 0 : p.x >= r.right - x ? 2 : 1;
+                int row = p.y < r.top + y ? 0 : p.y >= r.bottom - y ? 2 : 1;
+                static const LRESULT hit[3][3] = {
+                    { HTTOPLEFT, HTTOP, HTTOPRIGHT }, { HTLEFT, HTCLIENT, HTRIGHT },
+                    { HTBOTTOMLEFT, HTBOTTOM, HTBOTTOMRIGHT }
+                };
+                if (row != 1 || col != 1) { *out = hit[row][col]; return true; }
+            }
+        }
         ScreenToClient(hwnd, &p);
-        /* the top edge sizes the window, as the border above the system's title bar does */
-        if (!IsZoomed(hwnd) && (GetWindowLongW(hwnd, GWL_STYLE) & WS_THICKFRAME) &&
+        *out = layered ? cui__win32_layered_hit(hwnd, p) : DefWindowProcW(hwnd, msg, wp, lp);
+        if (*out != HTCLIENT || !app->title_bar) return true;
+        /* The top edge sizes the window, as the border above the system's title bar does. */
+        if (!layered && !IsZoomed(hwnd) && (GetWindowLongW(hwnd, GWL_STYLE) & WS_THICKFRAME) &&
             p.y < cui__win32_metric(SM_CYSIZEFRAME, cui__win32_dpi(hwnd))) {
             *out = HTTOP;
             return true;
@@ -82316,8 +83223,8 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     cui__win32 *w = cui__w(app);
     cui_ctx *ui = app->ui;
     float s = w ? w->scale : 1.0f;
-    LRESULT title_bar_result;
-    if (cui__win32_title_bar_message(app, hwnd, msg, wp, lp, &title_bar_result)) return title_bar_result;
+    LRESULT frame_result;
+    if (cui__win32_frame_message(app, hwnd, msg, wp, lp, &frame_result)) return frame_result;
     switch (msg) {
     case WM_CLOSE:
         app->running = false;
@@ -82328,7 +83235,7 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             w->height = HIWORD(lp);
             if (wp == SIZE_MINIMIZED && app->title_bar) cui_input_mouse_leave(ui);   /* minimized under the pointer, from the app's minimize button */
             cui_request_redraw(ui);
-            if (w->in_size_move && w->width > 0 && w->height > 0) cui__app_live_frame(app);
+            if (!app->in_frame && w->in_size_move && w->width > 0 && w->height > 0) cui__app_live_frame(app);
         }
         return 0;
     case WM_ENTERSIZEMOVE: if (w) w->in_size_move = true; return 0;
@@ -82342,7 +83249,8 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         PAINTSTRUCT ps;
         BeginPaint(hwnd, &ps);
         EndPaint(hwnd, &ps);
-        if (w && w->in_size_move) cui__app_live_frame(app);
+        if (w && w->composition) app->force_present = true;   /* also after showing an already drawn hidden window */
+        if (!app->in_frame && w && w->in_size_move) cui__app_live_frame(app);
         cui_request_redraw(ui);
         return 0;
     }
@@ -82357,7 +83265,7 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     }
     case WM_GETMINMAXINFO: {
         MINMAXINFO *mm = (MINMAXINFO *)lp;
-        if (app->title_bar) {   /* the frame without the system's caption */
+        if (app->title_bar || cui__win32_layered(hwnd)) {
             float tsc = w && w->scale > 0 ? w->scale : cui__win32_window_scale(hwnd);
             RECT f = cui__win32_frame(app, hwnd);
             mm->ptMinTrackSize.x = (LONG)(app->desc.min_width * tsc) + (f.right - f.left);
@@ -82456,14 +83364,23 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     case WM_IME_STARTCOMPOSITION:
         if (w) cui__win32_place_ime(w);
         break;
-    case WM_SETFOCUS:
-        if (w) cui__win32_place_ime(w);
-        cui_input_focus(ui, true);
+    case WM_SETFOCUS: case WM_KILLFOCUS: {
+        bool focused = msg == WM_SETFOCUS;
+        if (focused) {
+            if (w) cui__win32_place_ime(w);
+        } else if (w && w->sys_caret_h) {
+            DestroyCaret();
+            w->sys_caret_h = 0;
+        }
+        cui_input_focus(ui, focused);
+        if (app->title_bar && cui__win32_software_glass(app)) {
+            /* DWM recomposes the glass as focus changes. Present the whole
+             * surface again even if the app drew exactly the same pixels. */
+            app->force_present = true;
+            cui_request_redraw(ui);
+        }
         return 0;
-    case WM_KILLFOCUS:
-        if (w && w->sys_caret_h) { DestroyCaret(); w->sys_caret_h = 0; }
-        cui_input_focus(ui, false);
-        return 0;
+    }
     case WM_SETCURSOR:
         if (w && LOWORD(lp) == HTCLIENT) { SetCursor(w->cursors[w->cursor]); return TRUE; }
         break;
@@ -82482,6 +83399,16 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+/* NOREDIRECTIONBITMAP is a creation-time choice. Don't opt ordinary windows
+ * or apps that explicitly requested GL or a GPU renderer into this presenter. */
+static bool cui__win32_wants_composition(const cui_app *app) {
+    const char *renderer = getenv("CUI_RENDERER");
+    return app->backdrop.opt_in && app->desc.renderer != CUI_RENDERER_GPU &&
+        (!renderer || (strcmp(renderer, "gpu") && strcmp(renderer, "d3d12"))) &&
+        ((renderer && !strcmp(renderer, "software")) ||
+         (app->desc.renderer != CUI_RENDERER_OPENGL && (!renderer || strcmp(renderer, "opengl"))));
+}
+
 bool cui__plat_init(cui_app *app) {
     cui__win32_dpi_awareness();
     cui__win32 *w = calloc(1, sizeof *w);
@@ -82490,7 +83417,9 @@ bool cui__plat_init(cui_app *app) {
     WNDCLASSEXW wc;
     memset(&wc, 0, sizeof wc);
     wc.cbSize = sizeof wc;
-    wc.style = CS_OWNDC | CS_HREDRAW | CS_VREDRAW;
+    /* No CS_OWNDC: WS_EX_LAYERED (the translucent and always-on blur modes) does not
+     * work with it. The window keeps one DC, which is enough for GDI and WGL. */
+    wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = cui__win32_proc;
     wc.hInstance = inst;
     wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
@@ -82516,9 +83445,31 @@ bool cui__plat_init(cui_app *app) {
         if (app->title_bar) caption.bottom = pl->y + GetSystemMetrics(SM_CYCAPTION);   /* the bar is the content's top */
         if (MonitorFromRect(&caption, MONITOR_DEFAULTTONULL)) { left = caption.left; top = caption.top; }
     }
-    w->hwnd = CreateWindowExW(0, wc.lpszClassName, title, style, left, top, r.right - r.left, r.bottom - r.top,
-                              NULL, NULL, inst, app);
+    if (cui__win32_wants_composition(app)) {
+        w->hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, wc.lpszClassName, title, style, left, top,
+                                  r.right - r.left, r.bottom - r.top, NULL, NULL, inst, app);
+        if (w->hwnd) {
+            RECT cr = {0};
+            int type;
+            /* Preserve the old path on systems without Windows 11's material API. */
+            if (SUCCEEDED(DwmGetWindowAttribute(w->hwnd, CUI__DWMWA_SYSTEMBACKDROP_TYPE, &type, sizeof type)) &&
+                GetClientRect(w->hwnd, &cr) && cr.right > 0 && cr.bottom > 0)
+                w->composition = cui__win32_comp_create(w->hwnd, cr.right, cr.bottom);
+            if (!w->composition) {
+                SetWindowLongPtrW(w->hwnd, GWLP_USERDATA, 0);
+                DestroyWindow(w->hwnd);
+                w->hwnd = NULL;
+            } else if (app->title_bar) {
+                SetWindowPos(w->hwnd, NULL, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
+        }
+    }
+    if (!w->hwnd)
+        w->hwnd = CreateWindowExW(0, wc.lpszClassName, title, style, left, top, r.right - r.left, r.bottom - r.top,
+                                  NULL, NULL, inst, app);
     if (!w->hwnd) { free(w); app->plat = NULL; return false; }
+    app->backdrop.software_presenter = w->composition != NULL;
     DragAcceptFiles(w->hwnd, TRUE);   /* files dropped from Explorer arrive as WM_DROPFILES */
     w->scale = cui__win32_window_scale(w->hwnd);
     RECT cr, outer;
@@ -82560,6 +83511,8 @@ bool cui__plat_init(cui_app *app) {
     pi.window_frame = cui__app_window_frame;
     pi.window_button = cui__app_window_button;
     cui_set_platform(app->ui, &pi);
+    app->backdrop.apply = cui__win32_set_backdrop;
+    app->set_custom_title_bar = cui__win32_set_custom_title_bar;
     return true;
 }
 
@@ -82573,10 +83526,14 @@ void cui__plat_show(cui_app *app) {
 void cui__plat_shutdown(cui_app *app) {
     cui__win32 *w = cui__w(app);
     if (!w) return;
+    SetWindowLongPtrW(w->hwnd, GWLP_USERDATA, 0);   /* teardown can pump dispatcher messages */
     if (w->glrc) { wglMakeCurrent(NULL, NULL); wglDeleteContext(w->glrc); }
+    cui__win32_comp_destroy(w->composition);
+    cui__win32_alpha_dib_release(w);
+    free(w->scratch);
+    w->scratch = NULL;
     if (w->hdc) ReleaseDC(w->hwnd, w->hdc);
     if (w->timer) CloseHandle(w->timer);
-    SetWindowLongPtrW(w->hwnd, GWLP_USERDATA, 0);   /* no more messages to the app */
     DestroyWindow(w->hwnd);
     free(w);
     app->plat = NULL;
@@ -82597,13 +83554,24 @@ bool cui__plat_gl_create(cui_app *app, bool vsync) {
     memset(&pfd, 0, sizeof pfd);
     pfd.nSize = sizeof pfd;
     pfd.nVersion = 1;
-    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+    /* Composition keeps the frame's alpha, so a system backdrop shows through the
+     * OpenGL surface as it does through the software one. */
+    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER | PFD_SUPPORT_COMPOSITION;
     pfd.iPixelType = PFD_TYPE_RGBA;
     pfd.cColorBits = 32;
     pfd.cAlphaBits = 8;
     pfd.iLayerType = PFD_MAIN_PLANE;
     int pf = ChoosePixelFormat(w->hdc, &pfd);
-    if (!pf || !SetPixelFormat(w->hdc, pf, &pfd)) return false;
+    if (!pf) return false;
+    /* A backdrop needs the frame's alpha. Check the format before SetPixelFormat
+     * commits it: a format that cannot compose would leave the software fallback
+     * presenting through GDI on a window whose format does not support GDI.
+     * With no backdrop yet, remember the answer for a later set_backdrop. */
+    PIXELFORMATDESCRIPTOR chosen;
+    w->gl_composed = DescribePixelFormat(w->hdc, pf, sizeof chosen, &chosen) &&
+                     (chosen.dwFlags & PFD_SUPPORT_COMPOSITION) && chosen.cAlphaBits > 0;
+    if (app->backdrop.initial != CUI_BACKDROP_NONE && !w->gl_composed) return false;
+    if (!SetPixelFormat(w->hdc, pf, &pfd)) return false;
     HGLRC legacy = wglCreateContext(w->hdc);
     if (!legacy) return false;
     wglMakeCurrent(w->hdc, legacy);
@@ -82632,11 +83600,243 @@ void cui__plat_gl_swap(cui_app *app) {
         app->present_fast = false;
         cui_request_redraw(app->ui);
     }
+    if (cui__win32_is_layered_backdrop(app->backdrop.active)) {
+        /* A layered window cannot show the swap chain directly: read the frame
+         * back, swap RGBA to BGRA, and hand it to UpdateLayeredWindow in place
+         * of the swap. The frame is already premultiplied. */
+        const cui_draw_data *dd = cui_get_draw_data(app->ui);
+        int width = dd->width_px, height = dd->height_px;
+        uint8_t *pixels = width > 0 && height > 0 ? cui__win32_scratch(w, (size_t)width * (size_t)height * 4) : NULL;
+        if (pixels) {
+            cui_gl_read_pixels(app->gl, width, height, pixels);
+            uint8_t *p = pixels;
+            for (size_t i = 0, n = (size_t)width * (size_t)height; i < n; i++, p += 4) {
+                uint8_t r = p[0];
+                p[0] = p[2];
+                p[2] = r;
+            }
+            if (cui__win32_present_layered(app, pixels, width, height, width * 4)) return;
+            if (cui__win32_present_layered(app, pixels, width, height, width * 4)) return;   /* one retry after a style change */
+        }
+    }
     SwapBuffers(w->hdc);
+}
+
+/* A system backdrop needs premultiplied BGRA, including the alpha that
+ * SetDIBitsToDevice drops. Keep it in a 32-bit DIB section for presentation. */
+static void cui__win32_alpha_dib_release(cui__win32 *w) {
+    if (w->alpha_dc) {
+        if (w->alpha_old) SelectObject(w->alpha_dc, w->alpha_old);
+        DeleteDC(w->alpha_dc);
+        w->alpha_dc = NULL;
+        w->alpha_old = NULL;
+    }
+    if (w->alpha_bitmap) { DeleteObject(w->alpha_bitmap); w->alpha_bitmap = NULL; }
+    w->alpha_bits = NULL;
+    w->alpha_width = w->alpha_height = 0;
+}
+
+static bool cui__win32_alpha_dib(cui_app *app, int width, int height) {
+    cui__win32 *w = cui__w(app);
+    if (w->alpha_dc && w->alpha_bits && w->alpha_width == width && w->alpha_height == height) return true;
+    cui__win32_alpha_dib_release(w);   /* a resize needs a surface of the new size */
+    BITMAPINFO *bmi = &w->bmi;
+    memset(bmi, 0, sizeof *bmi);
+    bmi->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi->bmiHeader.biWidth = width;
+    bmi->bmiHeader.biHeight = -height;   /* top down */
+    bmi->bmiHeader.biPlanes = 1;
+    bmi->bmiHeader.biBitCount = 32;
+    bmi->bmiHeader.biCompression = BI_RGB;
+    w->alpha_bitmap = CreateDIBSection(w->hdc, bmi, DIB_RGB_COLORS, &w->alpha_bits, NULL, 0);
+    if (!w->alpha_bitmap) return false;
+    w->alpha_dc = CreateCompatibleDC(w->hdc);
+    if (!w->alpha_dc) { DeleteObject(w->alpha_bitmap); w->alpha_bitmap = NULL; w->alpha_bits = NULL; return false; }
+    w->alpha_old = SelectObject(w->alpha_dc, w->alpha_bitmap);
+    if (!w->alpha_old || w->alpha_old == HGDI_ERROR) {
+        DeleteDC(w->alpha_dc);
+        w->alpha_dc = NULL;
+        DeleteObject(w->alpha_bitmap);
+        w->alpha_bitmap = NULL;
+        w->alpha_bits = NULL;
+        return false;
+    }
+    w->alpha_width = width;
+    w->alpha_height = height;
+    return true;
+}
+
+static void cui__win32_present_alpha(cui_app *app, const void *bgra, int width, int height, int stride) {
+    cui__win32 *w = cui__w(app);
+    if (!cui__win32_alpha_dib(app, width, height)) return;
+    memcpy(w->alpha_bits, bgra, (size_t)stride * (size_t)height);
+    /* Replace the glass frame, including transparent pixels, in one copy. A
+     * clear followed by a blend lets DWM pick up the blank frame in between. */
+    BitBlt(w->hdc, 0, 0, width, height, w->alpha_dc, 0, 0, SRCCOPY);
+    GdiFlush();   /* complete the copy before the next frame writes alpha_bits */
+}
+
+static uint8_t *cui__win32_scratch(cui__win32 *w, size_t size) {
+    if (w->scratch_size < size) {
+        free(w->scratch);
+        w->scratch = malloc(size);
+        w->scratch_size = w->scratch ? size : 0;
+    }
+    return w->scratch;
+}
+
+static bool cui__win32_layered_geometry(cui__win32 *w, int *ox, int *oy, int *ww, int *wh) {
+    RECT wr;
+    POINT client = { 0, 0 };
+    if (!GetWindowRect(w->hwnd, &wr) || !ClientToScreen(w->hwnd, &client)) return false;
+    *ox = client.x - wr.left;
+    *oy = client.y - wr.top;
+    *ww = wr.right - wr.left;
+    *wh = wr.bottom - wr.top;
+    return *ww > 0 && *wh > 0;
+}
+
+/* Source-over a premultiplied pixel on a layered DIB pixel. */
+static void cui__win32_blend_pixel(uint32_t *dst, uint32_t r, uint32_t g, uint32_t b, uint32_t a) {
+    uint32_t inv = 255 - a;
+    uint32_t d = *dst;
+    uint32_t dr = r + (((d >> 16) & 0xFF) * inv) / 255;
+    uint32_t dg = g + (((d >> 8) & 0xFF) * inv) / 255;
+    uint32_t db = b + ((d & 0xFF) * inv) / 255;
+    uint32_t da = a + (((d >> 24) & 0xFF) * inv) / 255;
+    *dst = (da << 24) | (dr << 16) | (dg << 8) | db;
+}
+
+/* Clip the HWND itself, not just the bitmap: the blur behind a layered window
+ * can cover pixels even where its bitmap is transparent. Use the same row
+ * insets for the window region and the one-pixel outline. */
+static void cui__win32_layered_shape(cui__win32 *w, int width, int height, bool maximized) {
+    if (w->shape.updating) return;
+    int radius = maximized ? 0 : CUI_MIN((int)lroundf(CUI__WIN32_CORNER_DIP * w->scale), CUI__WIN32_MAX_CORNER);
+    radius = CUI_MIN(radius, (CUI_MIN(width, height) - 1) / 2);
+    if (radius == w->shape.radius && (!radius || (width == w->shape.width && height == w->shape.height))) return;
+    if (!radius) {
+        if (cui__win32_set_region(w, NULL)) w->shape.radius = 0;
+        return;
+    }
+
+    struct {
+        RGNDATAHEADER header;
+        RECT runs[2 * CUI__WIN32_MAX_CORNER + 1];
+    } region;
+    for (int y = 0; y < radius; y++) {
+        float dy = (float)radius - (float)y - 0.5f;
+        int x = (int)ceilf((float)radius - sqrtf((float)(radius * radius) - dy * dy) - 0.5f);
+        region.runs[y] = (RECT){ x, y, width - x, y + 1 };
+        region.runs[2 * radius - y] = (RECT){ x, height - 1 - y, width - x, height - y };
+    }
+    region.runs[radius] = (RECT){ 0, radius, width, height - radius };
+    DWORD count = (DWORD)(2 * radius + 1);
+    DWORD bytes = count * sizeof(RECT);
+    region.header = (RGNDATAHEADER){ sizeof region.header, RDH_RECTANGLES, count, bytes, { 0, 0, width, height } };
+    HRGN clip = ExtCreateRegion(NULL, sizeof region.header + bytes, (const RGNDATA *)&region);
+    if (!clip) return;
+    if (!cui__win32_set_region(w, clip)) { DeleteObject(clip); return; }
+    w->shape.width = width;
+    w->shape.height = height;
+    w->shape.radius = radius;
+    for (int y = 0; y < radius; y++) w->shape.inset[y] = region.runs[y].left;
+}
+
+static int cui__win32_layered_inset(const cui__win32 *w, int y, int height) {
+    int dist = CUI_MIN(y, height - 1 - y);
+    return dist < w->shape.radius ? w->shape.inset[dist] : 0;
+}
+
+static void cui__win32_layered_outline(cui_app *app, uint32_t *bits, int width, int height) {
+    cui__win32 *w = cui__w(app);
+    cui_color line = app->ui->theme.colors[CUI_TOKEN_BORDER];
+    uint32_t a = 0x60, r = line.r * a / 255, g = line.g * a / 255, b = line.b * a / 255;
+    int half = (width + 1) / 2;
+    for (int y = 0; y < height; y++) {
+        int x = cui__win32_layered_inset(w, y, height), end = half;
+        if (y > 0 && y < height - 1) {
+            int adjacent = CUI_MAX(cui__win32_layered_inset(w, y - 1, height), cui__win32_layered_inset(w, y + 1, height));
+            end = CUI_MIN(half, CUI_MAX(x + 1, adjacent));
+        }
+        uint32_t *row = bits + (size_t)y * (size_t)width;
+        for (; x < end; x++) {
+            int opposite = width - 1 - x;
+            cui__win32_blend_pixel(&row[x], r, g, b, a);
+            if (opposite != x) cui__win32_blend_pixel(&row[opposite], r, g, b, a);
+        }
+    }
+}
+
+/* A layered window has no painted non-client area or system shadow. The frame
+ * is drawn edge-to-edge, with just a thin outline in the normal state. */
+static bool cui__win32_present_layered(cui_app *app, const void *bgra, int width, int height, int stride) {
+    cui__win32 *w = cui__w(app);
+    int ox, oy, ww, wh;
+    if (IsIconic(w->hwnd) || !cui__win32_layered_geometry(w, &ox, &oy, &ww, &wh)) return false;
+    bool maximized = IsZoomed(w->hwnd) != FALSE;
+    cui__win32_layered_shape(w, ww, wh, maximized);
+    if (!cui__win32_alpha_dib(app, ww, wh)) return false;
+    uint32_t *bits = w->alpha_bits;
+    if (ox || oy || width != ww || height != wh)
+        memset(bits, 0, (size_t)ww * (size_t)wh * 4);   /* margins off the work area, or a stale frame during live resize */
+    int sx = ox < 0 ? -ox : 0, sy = oy < 0 ? -oy : 0;
+    int dx = ox < 0 ? 0 : ox, dy = oy < 0 ? 0 : oy;
+    int cw = width - sx, ch = height - sy;
+    if (cw > ww - dx) cw = ww - dx;
+    if (ch > wh - dy) ch = wh - dy;
+    if (cw > 0 && ch > 0) {
+        for (int y = 0; y < ch; y++) {
+            uint32_t *row = bits + (size_t)(dy + y) * (size_t)ww + dx;
+            memcpy(row, (const uint8_t *)bgra + (size_t)(sy + y) * (size_t)stride + (size_t)sx * 4, (size_t)cw * 4);
+            /* Alpha zero passes mouse input through a layered window. Keep the
+             * clear client pixels clickable without filling the margins. */
+            for (int x = 0; x < cw; x++) if ((row[x] >> 24) == 0) row[x] = 0x01000000;
+        }
+    }
+    if (!maximized) cui__win32_layered_outline(app, bits, ww, wh);
+    POINT src = { 0, 0 };
+    SIZE size = { ww, wh };
+    BLENDFUNCTION blend;
+    blend.BlendOp = AC_SRC_OVER;
+    blend.BlendFlags = 0;
+    blend.SourceConstantAlpha = 255;
+    blend.AlphaFormat = AC_SRC_ALPHA;
+    return UpdateLayeredWindow(w->hwnd, NULL, NULL, &size, w->alpha_dc, &src, 0, &blend, ULW_ALPHA) != FALSE;
 }
 
 void cui__plat_present(cui_app *app, const void *bgra, int width, int height, int stride) {
     cui__win32 *w = cui__w(app);
+    if (w->composition) {
+        if (width != w->width || height != w->height || IsIconic(w->hwnd)) return;
+        UINT dpi = cui__win32_dpi(w->hwnd);
+        int radius = MulDiv(CUI__WIN32_CORNER_DIP, dpi ? (int)dpi : 96, 96) - cui__win32_visible_border(w->hwnd);
+        if (IsZoomed(w->hwnd)) radius = 0;
+        if (!cui__win32_comp_present(w->composition, bgra, width, height, stride,
+                                     CUI_MAX(0, CUI_MIN(radius, CUI__WIN32_MAX_CORNER)), app->title_bar)) {
+            app->force_present = true;
+            if (!w->composition_retry) cui_request_redraw(app->ui);
+            w->composition_retry = true;
+            return;
+        }
+        w->composition_retry = false;
+        if (!cui__win32_comp_update_blur(w->composition)) {
+            (void)cui_app_set_backdrop(app, CUI_BACKDROP_NONE);
+        } else if (app->backdrop.pending == CUI_BACKDROP_BLUR_ALWAYS && cui__win32_comp_blur_attached(w->composition)) {
+            app->backdrop.pending = CUI_BACKDROP_NONE;
+            cui__app_set_applied_backdrop(app, CUI_BACKDROP_BLUR_ALWAYS);
+        }
+        return;
+    }
+    if (cui__win32_is_layered_backdrop(app->backdrop.active)) {
+        if (!cui__win32_present_layered(app, bgra, width, height, stride))
+            (void)cui__win32_present_layered(app, bgra, width, height, stride);   /* one retry: the first frame can race the style change */
+        return;
+    }
+    if (app->backdrop.active != CUI_BACKDROP_NONE) {   /* a DWM material shows through the frame's alpha */
+        cui__win32_present_alpha(app, bgra, width, height, stride);
+        return;
+    }
     BITMAPINFO *bmi = &w->bmi;
     memset(bmi, 0, sizeof *bmi);
     bmi->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -82664,7 +83864,7 @@ void cui__plat_set_title(cui_app *app, const char *title) {
 
 void cui__plat_set_size(cui_app *app, int width, int height) {
     cui__win32 *w = cui__w(app);
-    if (app->title_bar) {   /* the frame without the system's caption */
+    if (app->title_bar || cui__win32_layered(w->hwnd)) {
         RECT f = cui__win32_frame(app, w->hwnd);
         int fw = (int)(width * w->scale) + (f.right - f.left), fh = (int)(height * w->scale) + (f.bottom - f.top);
         SetWindowPos(w->hwnd, NULL, 0, 0, fw, fh, SWP_NOMOVE | SWP_NOZORDER);
@@ -82810,6 +84010,479 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
     out->has_position = true;
     bool maximized = IsZoomed(w->hwnd) || (IsIconic(w->hwnd) && (wp.flags & WPF_RESTORETOMAXIMIZED));
     out->state = maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
+}
+
+/* ==== src/platform/cui_win32_composition.c ==== */
+/* Win32 software presentation through DirectComposition. The SDK exposes D3D11
+ * and DXGI in C; the Desktop Composition interop headers require C++. Declare
+ * only the interfaces used here, in the SDK's ABI order. No WinAppSDK runtime. */
+#ifndef COBJMACROS
+#define COBJMACROS
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <dwmapi.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const GUID cui__dxgi_device = {0x54ec77fa,0x1377,0x44e6,{0x8c,0x32,0x88,0xfd,0x5f,0x44,0xc8,0x4c}};
+static const GUID cui__dxgi_factory2 = {0x50c83a1c,0xe072,0x4c48,{0x87,0xb0,0x36,0x30,0xfa,0x36,0xa6,0xd0}};
+static const GUID cui__d3d11_tex2d = {0x6f15aaf2,0xd208,0x4e89,{0x9a,0xb4,0x48,0x95,0x35,0xd3,0x4f,0x9c}};
+static const GUID cui__dcomp_device = {0xc37ea93a,0xe7aa,0x450d,{0xb1,0x6f,0x97,0x46,0xcb,0x04,0x07,0xf3}};
+static const GUID cui__compositor = {0xb403ca50,0x7f8c,0x4e83,{0x98,0x5f,0xcc,0x45,0x06,0x00,0x36,0xd8}};
+static const GUID cui__compositor3 = {0xc9dd8ef0,0x6eb1,0x4e3c,{0xa6,0x58,0x67,0x5d,0x9c,0x64,0xd4,0xab}};
+static const GUID cui__desktop_interop = {0x29e691fa,0x4567,0x4dca,{0xb3,0x19,0xd0,0xf2,0x07,0xeb,0x68,0x07}};
+static const GUID cui__composition_target = {0xa1bea8ba,0xd726,0x4663,{0x81,0x29,0x6b,0x5e,0x79,0x27,0xff,0xa6}};
+static const GUID cui__composition_visual = {0x117e202d,0xa859,0x4c89,{0x87,0x3b,0xc2,0xaa,0x56,0x67,0x88,0xe3}};
+static const GUID cui__composition_brush = {0xab0d7608,0x30c0,0x40e9,{0xb5,0x68,0xb6,0x0a,0x6b,0xd1,0xfb,0x46}};
+static const GUID cui__async_info = {0x00000036,0,0,{0xc0,0,0,0,0,0,0,0x46}};
+
+typedef void (STDMETHODCALLTYPE *cui__slot)(void);
+typedef struct { float x, y; } cui__float2;
+
+/* dcomp.h: IDCompositionDevice, IDCompositionTarget and IDCompositionVisual. */
+typedef struct { const struct cui__dcomp_vtbl *v; } cui__dcomp;
+typedef struct { const struct cui__dtarget_vtbl *v; } cui__dtarget;
+typedef struct { const struct cui__dvisual_vtbl *v; } cui__dvisual;
+struct cui__dcomp_vtbl {
+    cui__slot unknown[3];
+    HRESULT (STDMETHODCALLTYPE *commit)(cui__dcomp *);
+    cui__slot wait_for_commit, get_frame_statistics;
+    HRESULT (STDMETHODCALLTYPE *create_target)(cui__dcomp *, HWND, BOOL, cui__dtarget **);
+    HRESULT (STDMETHODCALLTYPE *create_visual)(cui__dcomp *, cui__dvisual **);
+};
+struct cui__dtarget_vtbl {
+    cui__slot unknown[3];
+    HRESULT (STDMETHODCALLTYPE *root)(cui__dtarget *, cui__dvisual *);
+};
+struct cui__dvisual_vtbl {
+    cui__slot before_content[15];
+    HRESULT (STDMETHODCALLTYPE *content)(cui__dvisual *, IUnknown *);
+};
+
+/* windows.ui.composition[.interop].h and windows.system.h. WinRT interfaces
+ * start with the six IInspectable slots, except DesktopInterop (IUnknown). */
+typedef struct { const struct cui__compositor_vtbl *v; } cui__compositor_abi;
+typedef struct { const struct cui__compositor3_vtbl *v; } cui__compositor3_abi;
+typedef struct { const struct cui__desktop_vtbl *v; } cui__desktop_abi;
+typedef struct { const struct cui__target_vtbl *v; } cui__target_abi;
+typedef struct { const struct cui__visual_vtbl *v; } cui__visual_abi;
+typedef struct { const struct cui__sprite_vtbl *v; } cui__sprite_abi;
+typedef struct { const struct cui__queue_vtbl *v; } cui__queue_abi;
+typedef struct { const struct cui__async_info_vtbl *v; } cui__async_info_abi;
+struct cui__compositor_vtbl {
+    cui__slot before_create_sprite_visual[22];
+    HRESULT (STDMETHODCALLTYPE *sprite)(cui__compositor_abi *, cui__sprite_abi **);
+};
+struct cui__compositor3_vtbl {
+    cui__slot inspectable[6];
+    HRESULT (STDMETHODCALLTYPE *host_brush)(cui__compositor3_abi *, IUnknown **);
+};
+struct cui__desktop_vtbl {
+    cui__slot unknown[3];
+    HRESULT (STDMETHODCALLTYPE *target)(cui__desktop_abi *, HWND, BOOL, IUnknown **);
+};
+struct cui__target_vtbl {
+    cui__slot inspectable[6], get_root;
+    HRESULT (STDMETHODCALLTYPE *root)(cui__target_abi *, cui__visual_abi *);
+};
+struct cui__visual_vtbl {
+    cui__slot before_put_size[36];
+    HRESULT (STDMETHODCALLTYPE *size)(cui__visual_abi *, cui__float2);
+};
+struct cui__sprite_vtbl {
+    cui__slot inspectable[6], get_brush;
+    HRESULT (STDMETHODCALLTYPE *brush)(cui__sprite_abi *, IUnknown *);
+};
+struct cui__queue_vtbl {
+    cui__slot inspectable[6], get_queue;
+    HRESULT (STDMETHODCALLTYPE *shutdown)(cui__queue_abi *, IUnknown **);
+};
+/* asyncinfo.h: IAsyncInfo, queried from the shutdown IAsyncAction. */
+struct cui__async_info_vtbl {
+    cui__slot inspectable[6], get_id;
+    HRESULT (STDMETHODCALLTYPE *status)(cui__async_info_abi *, int *);
+};
+
+#define CUI__RELEASE(p) do { if (p) { ((IUnknown *)(p))->lpVtbl->Release((IUnknown *)(p)); (p) = NULL; } } while (0)
+#define CUI__QUERY(p, iid, out) ((IUnknown *)(p))->lpVtbl->QueryInterface((IUnknown *)(p), &(iid), (void **)(out))
+#define CUI__PROC(type, lib, name) ((type)(void *)GetProcAddress((lib), (name)))
+
+typedef HRESULT (WINAPI *cui__dcomp_create_fn)(IDXGIDevice *, REFIID, void **);
+typedef struct { DWORD size; int thread_type, apartment_type; } cui__queue_options;
+typedef HRESULT (WINAPI *cui__queue_create_fn)(cui__queue_options, cui__queue_abi **);
+typedef HRESULT (WINAPI *cui__ro_init_fn)(int);
+typedef void (WINAPI *cui__ro_uninit_fn)(void);
+/* HSTRING is opaque. Resolve these entry points lazily for old Windows/Wine. */
+typedef HRESULT (WINAPI *cui__str_create_fn)(const WCHAR *, UINT32, void **);
+typedef HRESULT (WINAPI *cui__str_delete_fn)(void *);
+typedef HRESULT (WINAPI *cui__activate_fn)(void *, IUnknown **);
+
+static struct {
+    cui__ro_init_fn init;
+    cui__ro_uninit_fn uninit;
+    cui__str_create_fn create_string;
+    cui__str_delete_fn delete_string;
+    cui__activate_fn activate;
+    cui__queue_create_fn queue;
+} cui__winrt;
+
+#if defined(_MSC_VER)
+#define CUI__THREAD_LOCAL __declspec(thread)
+#else
+#define CUI__THREAD_LOCAL __thread
+#endif
+/* Desktop Composition needs a queue on the window thread. Share a queue CUI
+ * creates across its windows and never shut down a queue owned by the host. */
+static CUI__THREAD_LOCAL cui__queue_abi *cui__owned_queue;
+static CUI__THREAD_LOCAL unsigned cui__queue_users;
+static CUI__THREAD_LOCAL bool cui__queue_draining;
+
+struct cui__win32_comp {
+    HWND hwnd;
+    HMODULE d3d_lib, dcomp_lib;
+    ID3D11Device *device;
+    ID3D11DeviceContext *context;
+    IDXGISwapChain1 *chain;
+    ID3D11Texture2D *staging;
+    cui__dcomp *composition;
+    cui__dtarget *target;
+    cui__dvisual *visual;
+    int width, height;
+    cui__compositor_abi *host_compositor;
+    cui__target_abi *host_target;
+    cui__visual_abi *host_visual;
+    bool presented, host_thread, host_enabled, host_attached;
+    int host_width, host_height;
+};
+
+static HMODULE cui__comp_system_dll(const WCHAR *name) {
+    WCHAR path[MAX_PATH];
+    UINT len = GetSystemDirectoryW(path, MAX_PATH);
+    if (!len || len >= MAX_PATH) return NULL;
+    size_t rest = wcslen(name) + 1;
+    if ((size_t)len + 1 + rest > MAX_PATH) return NULL;
+    path[len++] = L'\\';
+    memcpy(path + len, name, rest * sizeof *path);
+    return LoadLibraryW(path);
+}
+
+static BOOL CALLBACK cui__comp_load_winrt(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+    (void)once; (void)param; (void)ctx;
+    /* Keep the system modules loaded: shutdown of a dispatcher is async. */
+    HMODULE com = cui__comp_system_dll(L"combase.dll");
+    HMODULE msg = cui__comp_system_dll(L"CoreMessaging.dll");
+    if (com && msg) {
+        cui__winrt.init = CUI__PROC(cui__ro_init_fn, com, "RoInitialize");
+        cui__winrt.uninit = CUI__PROC(cui__ro_uninit_fn, com, "RoUninitialize");
+        cui__winrt.create_string = CUI__PROC(cui__str_create_fn, com, "WindowsCreateString");
+        cui__winrt.delete_string = CUI__PROC(cui__str_delete_fn, com, "WindowsDeleteString");
+        cui__winrt.activate = CUI__PROC(cui__activate_fn, com, "RoActivateInstance");
+        cui__winrt.queue = CUI__PROC(cui__queue_create_fn, msg, "CreateDispatcherQueueController");
+    }
+    return TRUE;
+}
+
+static void cui__comp_drain_queue(void) {
+    IUnknown *operation = NULL;
+    cui__async_info_abi *info = NULL;
+    bool quit = false;
+    int quit_code = 0, status;
+    cui__queue_draining = true;
+    /* A current-thread queue needs its message pump until shutdown finishes. */
+    if (SUCCEEDED(cui__owned_queue->v->shutdown(cui__owned_queue, &operation)) && operation &&
+        SUCCEEDED(CUI__QUERY(operation, cui__async_info, &info))) {
+        while (SUCCEEDED(info->v->status(info, &status)) && status == 0 /* Started */) {
+            MSG msg;
+            if (!PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+                MsgWaitForMultipleObjectsEx(0, NULL, 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            else if (msg.message == WM_QUIT) { quit = true; quit_code = (int)msg.wParam; }
+            else { TranslateMessage(&msg); DispatchMessageW(&msg); }
+        }
+    }
+    CUI__RELEASE(info);
+    CUI__RELEASE(operation);
+    CUI__RELEASE(cui__owned_queue);
+    cui__queue_draining = false;
+    if (quit) PostQuitMessage(quit_code);
+}
+
+static void cui__comp_host_release(cui__win32_comp *c) {
+    (void)cui__win32_comp_blur(c, false);
+    CUI__RELEASE(c->host_visual);
+    CUI__RELEASE(c->host_target);
+    CUI__RELEASE(c->host_compositor);
+    if (!c->host_thread) return;
+    c->host_thread = false;
+    if (--cui__queue_users == 0 && cui__owned_queue) cui__comp_drain_queue();
+    cui__winrt.uninit();
+}
+
+static bool cui__comp_host_create(cui__win32_comp *c) {
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+    static const WCHAR name[] = L"Windows.UI.Composition.Compositor";
+    void *class_name = NULL;
+    IUnknown *instance = NULL, *backdrop = NULL, *brush = NULL;
+    cui__compositor3_abi *compositor3 = NULL;
+    cui__sprite_abi *sprite = NULL;
+    bool ok = false;
+    InitOnceExecuteOnce(&once, cui__comp_load_winrt, NULL, NULL);
+    if (!cui__winrt.init || !cui__winrt.uninit || !cui__winrt.create_string || !cui__winrt.delete_string ||
+        !cui__winrt.activate || !cui__winrt.queue) return false;
+    if (cui__queue_draining) return false;
+    if (!c->host_thread) {
+        HRESULT hr = cui__winrt.init(0 /* RO_INIT_SINGLETHREADED */);
+        if (hr == RPC_E_CHANGED_MODE) hr = cui__winrt.init(1 /* RO_INIT_MULTITHREADED */);
+        if (FAILED(hr)) return false;
+        if (cui__queue_users++ == 0) {
+            /* A host-owned queue can make creation fail; use it in that case. */
+            cui__queue_options opt = { sizeof opt, 2 /* current thread */, 0 /* existing apartment */ };
+            cui__winrt.queue(opt, &cui__owned_queue);
+        }
+        c->host_thread = true;
+    }
+    if (FAILED(cui__winrt.create_string(name, (UINT32)(sizeof name / sizeof *name - 1), &class_name)) ||
+        FAILED(cui__winrt.activate(class_name, &instance)) ||
+        FAILED(CUI__QUERY(instance, cui__compositor, &c->host_compositor)) ||
+        FAILED(CUI__QUERY(instance, cui__compositor3, &compositor3)) ||
+        FAILED(c->host_compositor->v->sprite(c->host_compositor, &sprite)) ||
+        FAILED(compositor3->v->host_brush(compositor3, &backdrop)) ||
+        FAILED(CUI__QUERY(backdrop, cui__composition_brush, &brush)) ||
+        FAILED(sprite->v->brush(sprite, brush)) ||
+        FAILED(CUI__QUERY(sprite, cui__composition_visual, &c->host_visual))) goto done;
+    ok = true;
+done:
+    if (class_name) cui__winrt.delete_string(class_name);
+    CUI__RELEASE(sprite);
+    CUI__RELEASE(brush);
+    CUI__RELEASE(backdrop);
+    CUI__RELEASE(compositor3);
+    CUI__RELEASE(instance);
+    /* Keep the queue reference until teardown; don't pump messages from a
+     * setter, which can run inside the app's frame callback. */
+    if (!ok) {
+        CUI__RELEASE(c->host_visual);
+        CUI__RELEASE(c->host_compositor);
+    }
+    return ok;
+}
+
+static bool cui__comp_host_size(cui__win32_comp *c) {
+    if (c->host_width == c->width && c->host_height == c->height) return true;
+    if (FAILED(c->host_visual->v->size(c->host_visual, (cui__float2){(float)c->width, (float)c->height}))) return false;
+    c->host_width = c->width;
+    c->host_height = c->height;
+    return true;
+}
+
+bool cui__win32_comp_update_blur(cui__win32_comp *c) {
+    if (!c->host_enabled) return true;
+    if (c->host_attached) return cui__comp_host_size(c);
+    if (!c->presented || !IsWindowVisible(c->hwnd)) return true;
+    BOOL allow = TRUE;
+    if (FAILED(DwmSetWindowAttribute(c->hwnd, 17 /* DWMWA_USE_HOSTBACKDROPBRUSH */, &allow, sizeof allow))) return false;
+    if (!c->host_target) {
+        /* Create the background target only after the HWND is visible and its
+         * foreground swapchain has presented. It sits below that swapchain. */
+        cui__desktop_abi *interop = NULL;
+        IUnknown *target = NULL;
+        bool ok = SUCCEEDED(CUI__QUERY(c->host_compositor, cui__desktop_interop, &interop)) &&
+                  SUCCEEDED(interop->v->target(interop, c->hwnd, FALSE, &target)) &&
+                  SUCCEEDED(CUI__QUERY(target, cui__composition_target, &c->host_target));
+        CUI__RELEASE(target);
+        CUI__RELEASE(interop);
+        if (!ok) return false;
+    }
+    if (!cui__comp_host_size(c) || FAILED(c->host_target->v->root(c->host_target, c->host_visual))) return false;
+    c->host_attached = true;
+    return true;
+}
+
+bool cui__win32_comp_blur_attached(const cui__win32_comp *c) { return c->host_attached; }
+
+bool cui__win32_comp_blur(cui__win32_comp *c, bool enabled) {
+    if (enabled == c->host_enabled) return true;
+    if (enabled) {
+        if (!c->host_visual && !cui__comp_host_create(c)) return false;
+        c->host_enabled = true;
+        if (cui__win32_comp_update_blur(c)) return true;
+    }
+    /* Even when the host visual cannot be updated, keep the foreground
+     * swapchain alive. Drop the host target if it won't detach cleanly. */
+    if (c->host_target && FAILED(c->host_target->v->root(c->host_target, NULL))) CUI__RELEASE(c->host_target);
+    BOOL allow = FALSE;
+    DwmSetWindowAttribute(c->hwnd, 17 /* DWMWA_USE_HOSTBACKDROPBRUSH */, &allow, sizeof allow);
+    c->host_enabled = c->host_attached = false;
+    return !enabled;
+}
+
+static HRESULT cui__comp_staging(cui__win32_comp *c, int width, int height, ID3D11Texture2D **out) {
+    D3D11_TEXTURE2D_DESC d = {0};
+    d.Width = (UINT)width;
+    d.Height = (UINT)height;
+    d.MipLevels = d.ArraySize = d.SampleDesc.Count = 1;
+    d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    d.Usage = D3D11_USAGE_STAGING;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    return ID3D11Device_CreateTexture2D(c->device, &d, NULL, out);
+}
+
+static void cui__comp_release_foreground(cui__win32_comp *c) {
+    if (c->target) c->target->v->root(c->target, NULL);
+    if (c->composition) c->composition->v->commit(c->composition);
+    CUI__RELEASE(c->visual);
+    CUI__RELEASE(c->target);
+    CUI__RELEASE(c->composition);
+    CUI__RELEASE(c->staging);
+    CUI__RELEASE(c->chain);
+    CUI__RELEASE(c->context);
+    CUI__RELEASE(c->device);
+}
+
+void cui__win32_comp_destroy(cui__win32_comp *c) {
+    if (!c) return;
+    cui__comp_host_release(c);
+    cui__comp_release_foreground(c);
+    if (c->dcomp_lib) FreeLibrary(c->dcomp_lib);
+    if (c->d3d_lib) FreeLibrary(c->d3d_lib);
+    free(c);
+}
+
+static bool cui__comp_create_foreground(cui__win32_comp *c, int width, int height) {
+    IDXGIDevice *dxgi = NULL;
+    IDXGIAdapter *adapter = NULL;
+    IDXGIFactory2 *factory = NULL;
+    DXGI_SWAP_CHAIN_DESC1 desc = {0};
+    bool ok = false;
+    PFN_D3D11_CREATE_DEVICE make_device = CUI__PROC(PFN_D3D11_CREATE_DEVICE, c->d3d_lib, "D3D11CreateDevice");
+    cui__dcomp_create_fn make_comp = CUI__PROC(cui__dcomp_create_fn, c->dcomp_lib, "DCompositionCreateDevice");
+    if (!make_device || !make_comp) goto failed;
+    HRESULT hr = make_device(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                             NULL, 0, D3D11_SDK_VERSION, &c->device, NULL, &c->context);
+    if (FAILED(hr))
+        hr = make_device(NULL, D3D_DRIVER_TYPE_WARP, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                         NULL, 0, D3D11_SDK_VERSION, &c->device, NULL, &c->context);
+    if (FAILED(hr) || FAILED(CUI__QUERY(c->device, cui__dxgi_device, &dxgi)) ||
+        FAILED(IDXGIDevice_GetAdapter(dxgi, &adapter)) ||
+        FAILED(IDXGIAdapter_GetParent(adapter, &cui__dxgi_factory2, (void **)&factory))) goto failed;
+    desc.Width = (UINT)width;
+    desc.Height = (UINT)height;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.Scaling = DXGI_SCALING_STRETCH;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+    if (FAILED(IDXGIFactory2_CreateSwapChainForComposition(factory, (IUnknown *)c->device, &desc, NULL, &c->chain)) ||
+        FAILED(make_comp(dxgi, &cui__dcomp_device, (void **)&c->composition)) ||
+        FAILED(c->composition->v->create_target(c->composition, c->hwnd, TRUE, &c->target)) ||
+        FAILED(c->composition->v->create_visual(c->composition, &c->visual)) ||
+        FAILED(c->visual->v->content(c->visual, (IUnknown *)c->chain)) ||
+        FAILED(cui__comp_staging(c, width, height, &c->staging)) ||
+        FAILED(c->target->v->root(c->target, c->visual)) || FAILED(c->composition->v->commit(c->composition))) goto failed;
+    c->width = width;
+    c->height = height;
+    ok = true;
+failed:
+    CUI__RELEASE(factory);
+    CUI__RELEASE(adapter);
+    CUI__RELEASE(dxgi);
+    if (!ok) cui__comp_release_foreground(c);
+    return ok;
+}
+
+cui__win32_comp *cui__win32_comp_create(HWND hwnd, int width, int height) {
+    cui__win32_comp *c = calloc(1, sizeof *c);
+    if (!c) return NULL;
+    c->hwnd = hwnd;
+    c->d3d_lib = cui__comp_system_dll(L"d3d11.dll");
+    c->dcomp_lib = cui__comp_system_dll(L"dcomp.dll");
+    if (c->d3d_lib && c->dcomp_lib && cui__comp_create_foreground(c, width, height)) return c;
+    cui__win32_comp_destroy(c);
+    return NULL;
+}
+
+/* Fade only the pixels in the four corner boxes, in premultiplied space.
+ * Read from the software frame, never from the write-only mapped texture. */
+static void cui__comp_round(D3D11_MAPPED_SUBRESOURCE *map, const unsigned char *pixels,
+                            int stride, int w, int h, int r, bool top) {
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    for (int y = 0; y < r; ++y) for (int x = 0; x < r; ++x) {
+        int hits = 0;
+        for (int sy = 1; sy < 8; sy += 2) for (int sx = 1; sx < 8; sx += 2) {
+            int dx = (r - x) * 8 - sx, dy = (r - y) * 8 - sy;
+            hits += dx * dx + dy * dy <= r * r * 64;
+        }
+        if (hits == 16) continue;
+        for (int row = top ? 0 : 1; row < 2; ++row) for (int col = 0; col < 2; ++col) {
+            int py = row ? h - 1 - y : y, px = col ? w - 1 - x : x;
+            unsigned char *dst = (unsigned char *)map->pData + (size_t)py * map->RowPitch + (size_t)px * 4;
+            const unsigned char *src = pixels + (size_t)py * stride + (size_t)px * 4;
+            for (int channel = 0; channel < 4; ++channel) dst[channel] = (unsigned char)((src[channel] * hits + 8) / 16);
+        }
+    }
+}
+
+static HRESULT cui__comp_present(cui__win32_comp *c, const void *pixels, int width, int height,
+                                 int stride, int radius, bool round_top) {
+    HRESULT hr;
+    if (width != c->width || height != c->height) {
+        ID3D11Texture2D *staging = NULL;
+        hr = cui__comp_staging(c, width, height, &staging);
+        if (FAILED(hr)) return hr;
+        hr = IDXGISwapChain1_ResizeBuffers(c->chain, 0, (UINT)width, (UINT)height, DXGI_FORMAT_UNKNOWN, 0);
+        if (FAILED(hr)) {
+            CUI__RELEASE(staging);
+            return hr;
+        }
+        CUI__RELEASE(c->staging);
+        c->staging = staging;
+        c->width = width;
+        c->height = height;
+    }
+    ID3D11Texture2D *back = NULL;
+    hr = IDXGISwapChain1_GetBuffer(c->chain, 0, &cui__d3d11_tex2d, (void **)&back);
+    if (FAILED(hr)) return hr;
+    D3D11_MAPPED_SUBRESOURCE map;
+    hr = ID3D11DeviceContext_Map(c->context, (ID3D11Resource *)c->staging, 0, D3D11_MAP_WRITE, 0, &map);
+    if (SUCCEEDED(hr)) {
+        for (int y = 0; y < height; ++y)
+            memcpy((unsigned char *)map.pData + (size_t)y * map.RowPitch,
+                   (const unsigned char *)pixels + (size_t)y * stride, (size_t)width * 4);
+        cui__comp_round(&map, pixels, stride, width, height, radius, round_top);
+        ID3D11DeviceContext_Unmap(c->context, (ID3D11Resource *)c->staging, 0);
+        ID3D11DeviceContext_CopyResource(c->context, (ID3D11Resource *)back, (ID3D11Resource *)c->staging);
+        /* CUI already paces software frames. Don't wait for DWM's vblank here. */
+        hr = IDXGISwapChain1_Present(c->chain, 0, 0);
+    }
+    CUI__RELEASE(back);
+    return hr;
+}
+
+bool cui__win32_comp_present(cui__win32_comp *c, const void *pixels, int width, int height,
+                             int stride, int radius, bool round_top) {
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!c->chain && !cui__comp_create_foreground(c, width, height)) return false;
+        HRESULT hr = cui__comp_present(c, pixels, width, height, stride, radius, round_top);
+        if (SUCCEEDED(hr)) {
+            if (hr == S_OK && IsWindowVisible(c->hwnd)) c->presented = true;
+            return true;
+        }
+        if (hr != DXGI_ERROR_DEVICE_REMOVED && hr != DXGI_ERROR_DEVICE_RESET &&
+            SUCCEEDED(ID3D11Device_GetDeviceRemovedReason(c->device))) return false;
+        /* Keep the HWND and the independent WinRT background target. Retry
+         * once, then leave recreation to the next present if still lost. */
+        cui__comp_release_foreground(c);
+    }
+    return false;
 }
 #elif defined(__APPLE__)
 #ifndef __OBJC__

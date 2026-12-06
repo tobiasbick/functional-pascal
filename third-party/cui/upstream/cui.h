@@ -677,8 +677,9 @@ CUI_API void cui_font_add_fallback(cui_ctx *ui, cui_font font, cui_font fallback
 
 typedef struct cui_text_metrics { float width, height, ascent, descent, line_height; } cui_text_metrics;
 /* CUI_TEXT_SHAPING optionally shapes static RTL lines; see docs/integration.md.
- * Container direction sets the paragraph base. Editing and explicit bidi formatting
- * are unsupported; the shaper implements an experimental OpenType subset. */
+ * Container direction sets the paragraph base. A single-line text field edits
+ * right-to-left and mixed text by reading order; text areas, IME composition and explicit
+ * bidi formatting are unsupported; the shaper implements an experimental OpenType subset. */
 CUI_API cui_text_metrics cui_measure_text(cui_ctx *ui, cui_font font, float size, const char *text, int len);
 
 /* ------------------------------------------------------------------------ */
@@ -800,6 +801,20 @@ CUI_API bool cui_last_hovered(cui_ctx *ui);
 CUI_API bool cui_is_disabled(cui_ctx *ui);
 CUI_API void cui_push_disabled(cui_ctx *ui, bool disabled);
 CUI_API void cui_pop_disabled(cui_ctx *ui);
+/* Trigger click actions on left mouse press instead of release (default: false).
+ * Persists across frames. Drag-capable controls (sliders, swipe rows, scrub
+ * numbers, canvases) still wait for release so dragging and clicking stay
+ * distinct. */
+CUI_API void cui_set_click_on_press(cui_ctx *ui, bool enabled);
+/* Whether click actions currently trigger on left mouse press (top of the
+ * click-on-press scope stack, or the global setting if no scope is active). */
+CUI_API bool cui_is_click_on_press(cui_ctx *ui);
+/* Override click-on-press for the following widgets until the matching
+ * cui_pop_click_on_press (or use cui_click_on_press_scope). Overrides work in
+ * both directions (true inside false, or false inside true). */
+CUI_API void cui_push_click_on_press(cui_ctx *ui, bool enabled);
+/* End the most recent cui_push_click_on_press override. */
+CUI_API void cui_pop_click_on_press(cui_ctx *ui);
 /* Restrict Tab / Shift+Tab navigation to widgets built inside the active scope
  * (for example, the focused pane in a multi-pane workspace). An inactive scope
  * and its descendants remain clickable but outside the Tab order. With no active
@@ -1050,6 +1065,10 @@ typedef struct cui_tour_opts {
 enum { CUI_TOUR_NONE = 0, CUI_TOUR_NEXT, CUI_TOUR_BACK, CUI_TOUR_DONE, CUI_TOUR_SKIPPED };
 /* What happened this frame: one of CUI_TOUR_*. */
 CUI_API int cui_tour_ex(cui_ctx *ui, const char *id, const cui_tour_step *steps, int count, int *step, const cui_tour_opts *opts);
+/* Open, close, toggle or read a popover by the id it began with, from its id scope. Close,
+ * toggle and read also work from inside its block and from the popovers in it; open there
+ * opens a popover of that id declared in the block. Once that one exists, all four use it,
+ * also while it is closed. */
 CUI_API void cui_popover_open(cui_ctx *ui, const char *id);
 CUI_API void cui_popover_close(cui_ctx *ui, const char *id);
 CUI_API void cui_popover_toggle(cui_ctx *ui, const char *id);
@@ -1085,7 +1104,8 @@ CUI_API void cui_menu_separator(cui_ctx *ui);
 CUI_API void cui_menu_label(cui_ctx *ui, const char *text);
 
 /* Tooltip for the previous component. The first hover waits for the delay,
- * measured in elapsed time even when the app sleeps between frames. */
+ * measured in elapsed time even when the app sleeps between frames. The text is
+ * copied, up to 255 bytes, and ends before a UTF-8 character that does not fit whole. */
 CUI_API void cui_tooltip(cui_ctx *ui, const char *text);
 
 /* ------------------------------------------------------------------------ */
@@ -1309,11 +1329,12 @@ typedef struct cui_table_opts {
     bool striped;
     bool compact;              /* rows at least 36 points tall instead of 44 */
     bool selectable;           /* rows take keyboard focus and show the hand cursor (pass the chosen row's state to `cui_table_row`) */
+    bool plain;                /* no surface, border or rounded corners: the table sits on what you draw behind it */
 } cui_table_opts;
 CUI_API bool cui_table_begin_ex(cui_ctx *ui, const char *id, const cui_table_column *columns, int column_count, const cui_table_opts *opts);
 /* Begin a row. Returns true when the row is clicked. */
 CUI_API bool cui_table_row(cui_ctx *ui, bool selected);
-/* Between cui_table_begin and cui_table_end: keeps row `row` (0 for the first cui_table_row
+/* Inside a cui_table block: keeps row `row` (0 for the first cui_table_row
  * call) in view with the least movement, as cui_scroll_reveal does, from the latest layout.
  * Only a table with `height` scrolls; others, and a row not laid out yet, are left alone. */
 CUI_API void cui_table_reveal_row(cui_ctx *ui, int row);
@@ -1971,6 +1992,7 @@ typedef struct cui_json_opts {
     int expand_depth;          /* levels of the tree that start open, default 2 */
     float max_height;          /* points; taller content scrolls. 0 shows everything */
     int max_nodes;             /* the most values a document may hold before it shows as too large, default 4096 */
+    bool plain;                /* no background, border or rounded corners: the tree sits on what you draw behind it */
 } cui_json_opts;
 CUI_API bool cui_json_view_ex(cui_ctx *ui, const char *id, const char *json, const cui_json_opts *opts);
 /* The node a click selected in the JSON viewer, NULL until one is. Its path is dotted keys with
@@ -2970,6 +2992,7 @@ typedef struct cui_week_opts {
     float hour_height;         /* points per hour, default 52 */
     cui_size height;
     bool read_only;
+    bool plain;                /* no surface, border or rounded corners: the grid sits on what you draw behind it */
 } cui_week_opts;
 /* Returns the activated event index or -1. Read-only events still activate.
  * Pointer activation requires staying within the drag threshold through release.
@@ -3045,6 +3068,7 @@ typedef struct cui_gantt_opts {
     cui_size height;
     int today;                 /* day to mark as today, counted from `origin`, with an accent line and a "Today" chip; 0 marks none */
     bool read_only;
+    bool plain;                /* no surface, border or rounded corners: the chart sits on what you draw behind it */
 } cui_gantt_opts;
 /* Returns the activated task index or -1. Read-only tasks still activate.
  * A drag ends when the task list shrinks, the chart is disabled or
@@ -3449,6 +3473,7 @@ typedef struct cui_node_editor_opts {
     float min_zoom, max_zoom;  /* default 0.25 .. 2 */
     bool no_grid;
     bool minimap;              /* an overview of the graph in the bottom right corner; click it to move there */
+    bool plain;                /* no background or border: the canvas sits on what you draw behind it */
 } cui_node_editor_opts;
 CUI_API bool cui_node_editor_begin_ex(cui_ctx *ui, const char *id, cui_node_view *view, const cui_node_editor_opts *opts);
 CUI_API void cui_node_editor_end(cui_ctx *ui);
@@ -4186,6 +4211,8 @@ typedef struct cui_flame_opts {
     float height;              /* default: fits the rows (up to 360) */
     float row_height;          /* default 20 */
     double min_range;          /* deepest zoom in seconds, default 1e-8 */
+    const cui_color *colors;   /* span colors, theme tokens or RGBA, read during the call; `NULL`: the six series colors */
+    int color_count;           /* number of `colors`; 0 or less: the six series colors */
 } cui_flame_opts;
 typedef struct cui_flame_result {
     bool selection_changed;    /* *selected changed (click or keys) */
@@ -4811,6 +4838,7 @@ typedef struct cui_graph_opts {
     float height;
     bool top_down;             /* layers stack from top to bottom instead of running side by side */
     int *selected;             /* the selected node or -1, kept by you; `NULL` keeps it in the component */
+    bool plain;                /* no background or border: the graph sits on what you draw behind it */
 } cui_graph_opts;
 typedef struct cui_graph_result {
     int clicked;               /* node clicked this frame, or -1 */
@@ -4903,6 +4931,8 @@ typedef struct cui_trace_opts {
     int marker_count;                /* number of `markers` */
     const cui_trace_link *links;     /* dependencies drawn as curves between spans */
     int link_count;                  /* number of `links` */
+    const cui_color *colors;         /* span colors, as in cui_flame_opts; `NULL`: the six series colors */
+    int color_count;                 /* number of `colors`; 0 or less: the six series colors */
 } cui_trace_opts;
 typedef struct cui_trace_result {
     bool selection_changed;    /* `*selected` changed this frame (click or keys) */
@@ -5089,7 +5119,13 @@ typedef struct cui_coverage_file {
     int functions;                   /* functions in the file */
     int functions_hit;               /* functions the tests called */
 } cui_coverage_file;
-typedef struct cui_coverage_opts { int _; cui_size width; float height; float low, high; /* percent; default 50 and 80 */ } cui_coverage_opts;
+typedef struct cui_coverage_opts {
+    int _;
+    cui_size width;
+    float height;
+    float low, high;           /* percent; default 50 and 80 */
+    bool plain;                /* no surface, border or rounded corners: the tree sits on what you draw behind it */
+} cui_coverage_opts;
 typedef struct cui_coverage_result {
     int activated;             /* file opened this frame (Enter or a double-click), or -1 */
     float lines;               /* percent of all lines covered */
@@ -5669,6 +5705,7 @@ CUI_API const cui_draw_data *cui_get_draw_data(cui_ctx *ui);
 #define cui_split(ui, id, ratio, ...) CUI__SCOPE(cui_split_begin((ui), (id), (ratio), CUI__OPTS(cui_split_opts, __VA_ARGS__)), cui_split_end(ui))
 #define cui_id_scope(ui, str)   CUI__SCOPE(cui_push_id((ui), (str)), cui_pop_id(ui))
 #define cui_disabled_scope(ui, d) CUI__SCOPE(cui_push_disabled((ui), (d)), cui_pop_disabled(ui))
+#define cui_click_on_press_scope(ui, on) CUI__SCOPE(cui_push_click_on_press((ui), (on)), cui_pop_click_on_press(ui))
 #define cui_focus_scope(ui, id, active) CUI__SCOPE(cui_push_focus_scope((ui), (id), (active)), cui_pop_focus_scope(ui))
 
 #define cui_text(ui, text, ...)             cui_text_ex((ui), (text), CUI__OPTS(cui_text_opts, __VA_ARGS__))
@@ -5948,6 +5985,24 @@ typedef enum cui_window_state {
     CUI_WINDOW_MINIMIZED
 } cui_window_state;
 
+/* The material behind the window. A backend maps these roles to its native
+ * material: a window, sidebar or popover material, a blur behind the window, or
+ * a translucent background. A backend that cannot provide one leaves the window
+ * opaque. The background is transparent where the material shows; the components
+ * stay opaque. On Win32, the software composition path keeps the native frame.
+ * On the layered fallback, translucency and always-on blur have no system
+ * title bar, border or shadow. Set custom_title_bar and draw cui_title_bar
+ * for a title bar there. */
+typedef enum cui_window_backdrop {
+    CUI_BACKDROP_NONE = 0,         /* an opaque window, the default */
+    CUI_BACKDROP_TRANSLUCENT = 1,  /* the desktop shows through the background; cui_app_set_backdrop_opacity sets how much */
+    CUI_BACKDROP_BLUR = 2,         /* a blur behind the window, following window focus */
+    CUI_BACKDROP_BLUR_ALWAYS = 3,  /* a blur that stays when the window is not focused */
+    CUI_BACKDROP_WINDOW = 4,      /* the window material: Mica, or window vibrancy */
+    CUI_BACKDROP_SIDEBAR = 5,     /* the sidebar or tabbed variant: Mica Alt, or sidebar vibrancy */
+    CUI_BACKDROP_POPOVER = 6      /* the transient variant: desktop Acrylic, or popover vibrancy */
+} cui_window_backdrop;
+
 /* Where the window is when it is neither maximized nor minimized, and whether it is maximized:
  * what an app saves when it closes (cui_app_placement) and hands back as cui_app_desc.placement
  * to open where it was. x and y are the top-left corner of the window's content in desktop
@@ -5996,6 +6051,13 @@ typedef struct cui_app_desc {
 } cui_app_desc;
 
 CUI_API cui_app *cui_app_create(const cui_app_desc *desc);
+/* As cui_app_create, with a backdrop requested before the window is shown.
+ * Pass NULL for default window options. An unsupported or unknown role does not
+ * prevent creation; check cui_app_backdrop for the applied role. On Win32 this
+ * opts an automatic or software window into composition where available, even
+ * with CUI_BACKDROP_NONE. backdrop_opacity is for the translucent background only:
+ * 0 is fully transparent, 255 is opaque. */
+CUI_API cui_app *cui_app_create_with_backdrop(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t backdrop_opacity);
 CUI_API void cui_app_destroy(cui_app *app);
 
 /* Presents the previous frame, waits for input or animation, then begins a
@@ -6006,12 +6068,41 @@ CUI_API cui_ctx *cui_app_ui(cui_app *app);
 
 /* Creates the app, calls frame() until the window closes, destroys it. */
 CUI_API int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user), void *user);
+/* As cui_app_run, with the startup options of cui_app_create_with_backdrop. */
+CUI_API int cui_app_run_with_backdrop(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t backdrop_opacity,
+                                      void (*frame)(cui_ctx *ui, void *user), void *user);
 
 /* The functions below take NULL for "the app that is running", which is how a
  * cui_app_run callback reaches its window: cui_app_quit(NULL). */
 /* Ends the loop after the current frame: cui_app_frame returns false, cui_app_run returns. */
 CUI_API void cui_app_quit(cui_app *app);
 CUI_API void cui_app_set_title(cui_app *app, const char *title);
+/* Switches between the native caption (false) and a caption drawn with
+ * cui_title_bar (true) on the existing window. Call on the window thread. If
+ * the client size changes during a frame, that frame is not presented. Returns
+ * true on success, false if unsupported or if the current window cannot draw
+ * the requested caption (for example, a layered Win32 window has no native
+ * caption). Win32 only. */
+CUI_API bool cui_app_set_custom_title_bar(cui_app *app, bool custom);
+/* True if the app draws its own title bar. */
+CUI_API bool cui_app_custom_title_bar(cui_app *app);
+/* Call the backdrop functions on the window thread. Returns true if the
+ * requested role is already in use or is applied immediately. On Win32 with
+ * DirectComposition, always-on blur requested before a visible present may
+ * return false while pending. Check cui_app_backdrop after presenting; a new
+ * valid request replaces a pending one. An unknown value returns false without
+ * changing the backdrop. */
+CUI_API bool cui_app_set_backdrop(cui_app *app, cui_window_backdrop backdrop);
+/* The role in use, after any platform fallback; CUI_BACKDROP_NONE without an app. */
+CUI_API cui_window_backdrop cui_app_backdrop(cui_app *app);
+/* Sets the opacity of the translucent background (not the controls), including
+ * for the next switch to CUI_BACKDROP_TRANSLUCENT: 0 is transparent, 255 opaque.
+ * Call on the window thread. cui_app_create and cui_app_run default it to 0, so
+ * a window switched to CUI_BACKDROP_TRANSLUCENT without setting it first has a
+ * fully transparent background. */
+CUI_API void cui_app_set_backdrop_opacity(cui_app *app, uint8_t opacity);
+/* The opacity CUI_BACKDROP_TRANSLUCENT uses, or 0 without an app or in the web build. */
+CUI_API uint8_t cui_app_backdrop_opacity(cui_app *app);
 /* The window's size in logical points (the same units as cui_app_desc.width). */
 CUI_API void cui_app_set_size(cui_app *app, int width, int height);
 CUI_API cui_vec2 cui_app_size(cui_app *app);
@@ -6070,7 +6161,8 @@ CUI_API bool cui_app_file_dialog(cui_app *app, const cui_file_dialog_opts *opts,
 CUI_API bool cui_app_open_url(const char *url);
 
 /* Renders the entire current UI into an RGBA buffer (any backend).
- * The buffer can be empty or reused. Returns false when it is too small. */
+ * The buffer can be empty or reused. Returns false when it is too small or
+ * when a window frame change invalidated the current UI viewport. */
 CUI_API bool cui_app_screenshot(cui_app *app, void *rgba, int width, int height);
 
 #ifdef __cplusplus

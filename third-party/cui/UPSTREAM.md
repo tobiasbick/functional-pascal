@@ -5,7 +5,7 @@
 | Repository | <https://github.com/yappologistic/CUI> |
 | Source fork | <https://github.com/tobiasbick/CUI> (`master` matches the pin) |
 | Revision | Upstream `master` after [v1.5.0](https://github.com/yappologistic/CUI/releases/tag/v1.5.0) |
-| Commit | [`40a53bae23d054a6da7cb52d179bce64fed4d4c5`](https://github.com/yappologistic/CUI/commit/40a53bae23d054a6da7cb52d179bce64fed4d4c5) |
+| Commit | [`094e16c24242dcfa8880da2f735ca89785846b82`](https://github.com/yappologistic/CUI/commit/094e16c24242dcfa8880da2f735ca89785846b82) |
 | Build inputs | [`cui.c`](upstream/cui.c) and [`cui.h`](upstream/cui.h) |
 | Local source modifications | None |
 
@@ -15,8 +15,8 @@ endings.
 
 | Path under `upstream/` | SHA-256 |
 | --- | --- |
-| `cui.c` | `cc0cf3ad91394cc983daab9f44c9ecb274663c470e926e27b082c5414e969a39` |
-| `cui.h` | `85b71501532af20df1ab6739b3002deb2ba588975a9bd8fbb9c84d5090950402` |
+| `cui.c` | `f8151f5b55008b416c782a6d8afe60b916386f622c51dff3cea7fe5761c860d9` |
+| `cui.h` | `e2942813e7d0c70660727e1616a5d13441a7d8130d40be93038478ed843a7598` |
 
 Project-owned integration belongs under `src/Fpas.Ui.Gui.Cui/`, with the C bridge
 and CMake configuration in its `native/` directory. Keep those files separate
@@ -28,7 +28,7 @@ workarounds are tracked in [CUI upstream bugs](../../docs/future/cui-upstream-bu
 | Check | Windows x64 | Linux x64 under WSL |
 | --- | --- | --- |
 | Native FPAS tests | 72 passed | 69 passed, shared and static |
-| CUI binding tests | 390 passed, 8 skipped | 390 passed, 8 skipped |
+| CUI binding tests | 397 passed, 8 skipped | 395 passed, 10 skipped |
 
 The Linux amalgamation is byte-identical to the vendored pair. Skipped binding
 tests need the other platform's OS input, native dialogs or the publishing

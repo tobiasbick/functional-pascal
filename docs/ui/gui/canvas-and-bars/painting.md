@@ -35,8 +35,8 @@ CUI starts the next frame with the arrow cursor.
 
 CUI clips painting to the canvas. `PushClip` intersects that clip; `PopClip`
 cannot escape the callback's scopes. Unclosed clips unwind on return or error.
-If the native clip stack is full, `PushClip` raises an error and preserves the
-current clip.
+When the native clip stack is full, painting stays inside the deepest clip that
+fit, and each `PopClip` still matches its `PushClip`.
 Do not retain a surface, use it from workers, reenter the window/session or
 change application state while painting. Native painting can run repeatedly
 without Update. Managed failures surface after CUI returns to presentation.

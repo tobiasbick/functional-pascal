@@ -35,7 +35,7 @@ internal static partial class NativeMethods
     internal static partial CuiTextMetrics CanvasMeasure(nint ui, int font, float size, string text);
     [LibraryImport(Library, EntryPoint = "fpas_cui_canvas_push_clip")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    internal static partial int CanvasPushClip(nint ui, float x, float y, float width, float height);
+    internal static partial void CanvasPushClip(nint ui, float x, float y, float width, float height);
     [LibraryImport(Library, EntryPoint = "cui_pop_clip")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void CanvasPopClip(nint ui);

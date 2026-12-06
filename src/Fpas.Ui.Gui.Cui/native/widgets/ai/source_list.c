@@ -30,16 +30,6 @@ static void reveal_focused_source(cui_ctx *ui, cui_node *viewport, void *data) {
     }
 }
 
-/* [CUI-024](../../../../../docs/future/cui-upstream-bugs.md#cui-024):
- * Keep the URL for the card, but end the native tooltip at a character boundary. */
-static void source_tooltip_boundary(cui_ctx *ui, cui_id card, const char *url) {
-    if (!url || ui->tooltip_id != card) return;
-    cui__tooltip_state *tip = cui__tooltip_get(ui);
-    const int capacity = sizeof tip->text - 1;
-    if (tip->anchor == card && tip->visible && strlen(tip->text) == (size_t)capacity && url[capacity])
-        tip->text[cui__utf8_cut(url, capacity + 1, capacity)] = '\0';
-}
-
 /* [CUI-114](../../../../../docs/future/cui-upstream-bugs.md#cui-114):
  * CUI copies only the first byte of the domain into its initial glyph. */
 static void source_favicon_letter(cui_ctx *ui, int row) {
@@ -66,7 +56,6 @@ int fpas_cui_source_list(cui_ctx *ui, const char *id, const cui_source *sources,
         const cui_id part = fpas_well_part(key ^ 0x50Cu, i);
         parts[i] = fpas_find(ui, part);
         if (parts[i] >= 0) source_favicon_letter(ui, ui->nodes[parts[i]].first);
-        source_tooltip_boundary(ui, part, sources[i].url);
         if (enabled && ui->focus == part) focused = parts[i];
     }
     fpas_source_focus *state = cui__state_lazy(ui, key ^ 0xF0C5u, sizeof *state, focused >= 0);

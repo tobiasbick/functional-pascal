@@ -580,9 +580,6 @@ While a modal is open, FPAS draws blocked background controls with disabled
 styling. Caret blink timing can also change the visible palette query caret.
 The initial profile dialog shows different sample email values. After editing
 to the same value, the only difference inside the panel is at the switch edge.
-See [CUI-025](../cui-upstream-bugs.md#cui-025)
-for the Apply difference and [CUI-024](../cui-upstream-bugs.md#cui-024) for the
-tooltip limit.
 
 The [dialog contract](../../../tests/Fixtures/gui-host/DialogContract.fpas)
 checks drag, resize, dismissal and focus. The
@@ -731,10 +728,8 @@ does not draw its glyph. The picker shows it.
 
 The page body matches in 29 captures. The recorder pulse and search caret
 vary with frame timing. FPAS removes thousands separators from the amount
-when pointer focus starts editing. The CUI sample can keep them. FPAS closes
-the emoji popover after insertion. The CUI sample can leave it open.
-See [CUI-025](../cui-upstream-bugs.md#cui-025),
-[CUI-036](../cui-upstream-bugs.md#cui-036) through
+when pointer focus starts editing. The CUI sample can keep them.
+See [CUI-036](../cui-upstream-bugs.md#cui-036) through
 [CUI-040](../cui-upstream-bugs.md#cui-040) for the native findings.
 
 The [native tests](../../../src/Fpas.Ui.Gui.Cui/native/tests/smart_inputs.c)
@@ -998,7 +993,7 @@ check labels, animated ranks, the candlestick and the focus ring. The
 checks activation and selection messages in the FPAS model.
 
 See [CUI-087](../cui-upstream-bugs.md#cui-087) through
-[CUI-095](../cui-upstream-bugs.md#cui-095) for the native findings.
+[CUI-094](../cui-upstream-bugs.md#cui-094) for the native findings.
 
 ## Motion evidence
 

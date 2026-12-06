@@ -1459,3 +1459,18 @@ cannot end.
 The FPAS binding rejects line, bar and scatter values and bounds beyond
 ±1e38. The [native chart test](../../src/Fpas.Ui.Gui.Cui/native/tests/charts.c)
 keeps the non-finite reproduction without rasterizing it.
+
+<a id="cui-179"></a>
+
+## CUI-179 — The CUI tests do not compile with MSVC
+
+At CUI revision `094e16c`, MSVC rejects `tests/test_main.c` with error C2099
+at line 3332. Commit `8683d3e` added a static `cui_table_column` array that
+sets a width with `CUI_PX(80)`. In C, `CUI_PX` expands to a compound literal.
+MSVC does not accept a compound literal in a static initializer. GCC and Clang
+accept it. The upstream CI jobs for MSVC with and without text shaping fail on
+`094e16c`.
+
+The CUI library compiles with MSVC. FPAS builds only the amalgamated library,
+so the FPAS binding needs no workaround. Run the CUI tests under WSL with GCC or
+Clang until upstream fixes the test file.

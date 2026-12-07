@@ -48,12 +48,13 @@ end record;
 // ## Parameters
 // - `Window`: Live window on its owner thread.
 // ## Returns
-// Size, state, DPI, focus and file drop state.
+// Size, state, DPI, focus, file drop, backdrop and title bar state.
 public function InspectWindow(Window: Cui.CuiWindow): Windows.Info;
 begin
   return new Windows.Info(
     Window.Size, Window.State, Window.Backend, Window.NativeWindow,
-    Window.DpiScale, Window.IsFocused, Window.FileDragActive, Window.DroppedFileCount
+    Window.DpiScale, Window.IsFocused, Window.FileDragActive, Window.DroppedFileCount,
+    Window.Backdrop, Window.BackdropOpacity, Window.CustomTitleBar
   );
 end function;
 
@@ -133,6 +134,11 @@ begin
       end if;
 
       Services.RowReveals[Row.TableId] := Row.RowId;
+    when is Windows.BackdropRequest of TMsg as Material:
+      Window.BackdropOpacity := Material.Opacity;
+      discard Window.SetBackdrop(Material.Backdrop);
+    when is Windows.TitleBarRequest of TMsg as Caption:
+      discard Window.SetCustomTitleBar(Caption.Custom);
     when is Windows.MoveRequest of TMsg as Move:
       Window.MoveTo(Move.X, Move.Y);
     when is Windows.PlacementRequest of TMsg as Placement:

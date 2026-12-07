@@ -50,6 +50,11 @@ public type Options = record
   public Hidden: bool := false;
   // Initial direction inherited by the window's layout and text.
   public ReadingDirection: L.Direction := L.Direction.Inherit;
+  // Material behind the window, requested before it is shown. Null creates an ordinary
+  // window. Any value, `None` included, prepares a Windows window for `Windows.SetBackdrop`.
+  public Backdrop: Cui.CuiWindowBackdrop? := null;
+  // Opacity of the translucent background, from 0 (transparent) to 255 (opaque).
+  public BackdropOpacity: byte := 0;
 end record;
 
 function CreateWindow(Settings: Options): Cui.CuiWindow;
@@ -68,7 +73,9 @@ begin
     Settings.NoVsync,
     Settings.Hidden,
     cast Settings.ReadingDirection as int,
-    Settings.CustomTitleBar
+    Settings.CustomTitleBar,
+    Settings.Backdrop,
+    Settings.BackdropOpacity
   );
 end function;
 

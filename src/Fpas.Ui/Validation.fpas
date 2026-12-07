@@ -1008,6 +1008,10 @@ requires Profile = Target.Portable or Profile = Target.Terminal or Profile = Tar
           Rules.RequireProfile(Mode, Rules.Profile.Terminal, At);
         end if;
 
+        if Settings.Plain then
+          Rules.RequireProfile(Mode, Rules.Profile.Graphical, At);
+        end if;
+
         LayoutRules.CheckExtent(Settings.Height, Mode, At + '/height');
         for Index: int := 0 to Columns.Length - 1 do
           discard Identify(Tables.HeaderId(Id, Index), At + '/header');
@@ -1527,6 +1531,9 @@ requires Profile = Target.Portable or Profile = Target.Terminal or Profile = Tar
       when E.Element.DisabledScope(const Child: E.Element of TMsg, _):
         Rules.RequireProfile(Mode, Rules.Profile.Graphical, Location);
         Visit(Child, Location + '/disabledScope');
+      when E.Element.ClickOnPressScope(const Child: E.Element of TMsg, _):
+        Rules.RequireProfile(Mode, Rules.Profile.Graphical, Location);
+        Visit(Child, Location + '/clickOnPressScope');
       when E.Element.Styled(const Child: E.Element of TMsg, const Role: S.Role):
         if not Sys.Enum.IsDefined of S.Role(Role) then
           Rules.Reject(Location + '/style', 'Unknown semantic style role.');

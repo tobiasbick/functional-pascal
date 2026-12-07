@@ -50,6 +50,31 @@ public sealed partial class CuiTitleBarFrameTests
         Assert.False(FindsMaximizeButton(window));
     }
 
+    /// <summary>Switches an open window between the system caption and the drawn title bar.</summary>
+    [WindowsGuiFact]
+    public void TitleBarSwitchesAtRuntime()
+    {
+        using var window = new CuiWindow("Title bar switch", 560, 320, CuiRenderer.Software, continuous: true);
+        window.SetReducedMotion(true);
+        Settle(window);
+        nint handle = window.NativeWindow;
+        Assert.False(window.CustomTitleBar);
+
+        Assert.True(window.SetCustomTitleBar(true));
+        Settle(window);
+        Assert.True(window.CustomTitleBar);
+        Assert.True(GetWindowRect(handle, out var outer));
+        Assert.Equal(outer.Top, Client(handle).Top);
+        Assert.Equal(HtCaption, Hit(window, 300, 20));
+
+        Assert.True(window.SetCustomTitleBar(false));
+        Settle(window);
+        Assert.False(window.CustomTitleBar);
+        Assert.True(GetWindowRect(handle, out outer));
+        Assert.True(Client(handle).Top - outer.Top >= GetSystemMetrics(CaptionHeight));
+        Assert.Equal(HtClient, Hit(window, 300, 20));
+    }
+
     /// <summary>Draws a segment over a 140-point sidebar and the main segment with a small control.</summary>
     private static CuiRectangle Draw(CuiWindow window)
     {

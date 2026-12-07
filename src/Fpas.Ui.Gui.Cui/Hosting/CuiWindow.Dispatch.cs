@@ -44,6 +44,8 @@ public sealed partial class CuiWindow
             throw new InvalidOperationException("A live-resize renderer cannot change the window or frame lifecycle.");
         if (disabledScopeDepth != 0)
             throw new InvalidOperationException("Finish the disabled drawing scope before changing the frame lifecycle.");
+        if (clickOnPressDepth != 0)
+            throw new InvalidOperationException("Finish the click-on-press scope before changing the frame lifecycle.");
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

@@ -710,7 +710,7 @@ table, tree, list items, reorderable list, accordion and virtual list.
   original People example. Windows checks cover reversing the sort, selecting a
   row and the focus rings on headers and rows. Columns accept
   `DescendingFirst`, and `Scrolls.RevealRow` reveals a row
-  (`cui_table_reveal_row`). The [terminal table](ui/tui/data-display/table.md)
+  (`cui_table_reveal_row`). `Plain` omits the surface. The [terminal table](ui/tui/data-display/table.md)
   shows the same people, sort and selection with text cells.
 
 The terminal table can preserve wide columns and pan its header and body together with Ctrl+Left and Ctrl+Right.
@@ -781,7 +781,7 @@ for gallery screenshots and FPAS examples.
 - [x] <a id="cui_json_view"></a>[JSON viewer](ui/gui/code/json-viewer.md) (`cui_json_view`): the Code page reproduces the expandable
   document and native parse error. Native checks cover folding, scroll
   bounds, invalid numbers and string escapes. `MaxNodes` sets the value
-  limit, and `OnSelect` reports the selected path and value
+  limit, `Plain` omits the surface, and `OnSelect` reports the selected path and value
   (`cui_json_view_selected_path`, `cui_json_view_selected_value`).
 
   See the [Code gallery comparison](future/cui-compare/README.md#code-evidence)
@@ -815,6 +815,7 @@ for gallery screenshots and FPAS examples.
   selected address and edited byte.
 - [x] <a id="cui_flame_graph"></a>[Flame graph](ui/gui/editing-tools/flame-graph.md) (`cui_flame_graph`): the original two-frame profiler capture.
   Native tests select a child, zoom to it and check disabled wheel input.
+  `Colors` sets the span palette.
 - [x] <a id="cui_curve_editor"></a>[Curve editor](ui/gui/editing-tools/curve-editor.md) (`cui_curve_editor`): the original easing curve and the
   selected timeline track's curve. Native tests nudge and delete a key.
 - [x] <a id="cui_gradient_editor"></a>[Gradient editor](ui/gui/editing-tools/gradient-editor.md) (`cui_gradient_editor`): the original flame ramp.
@@ -845,12 +846,12 @@ screenshots and FPAS examples.
 - [x] <a id="cui_schedule_picker"></a>[Schedule picker](ui/gui/developer-tools/schedule-picker.md) (`cui_schedule_picker`)
 - [x] <a id="cui_keymap"></a>[Keymap](ui/gui/developer-tools/keymap.md) (`cui_keymap`)
 - [x] <a id="cui_commit_graph"></a>[Commit graph](ui/gui/developer-tools/commit-graph.md) (`cui_commit_graph`)
-- [x] <a id="cui_graph_view"></a>[Dependency graph](ui/gui/developer-tools/dependency-graph.md) (`cui_graph_view`)
+- [x] <a id="cui_graph_view"></a>[Dependency graph](ui/gui/developer-tools/dependency-graph.md) (`cui_graph_view`): `Plain` omits the background and border.
 - [x] <a id="cui_waterfall"></a>[Network waterfall](ui/gui/developer-tools/network-waterfall.md) (`cui_waterfall`)
 - [x] <a id="cui_trace_view"></a>[Trace viewer](ui/gui/developer-tools/trace-viewer.md) (`cui_trace_view`). Native dependency links use original sorted
   span indices. Opt-in model-owned hover reports span/link indices. The GUI
   `TraceGeometry.ReadSpanRectangle` command reads CUI geometry after presentation,
-  including folding, clipping and removal.
+  including folding, clipping and removal. `Colors` sets the span palette.
 - [x] <a id="cui_regex_tester"></a>[Regex tester](ui/gui/more-developer-tools/regex-tester.md) (`cui_regex_tester`)
 - [x] <a id="cui_test_explorer"></a>[Test explorer](ui/gui/more-developer-tools/test-explorer.md) (`cui_test_explorer`)
 - [x] <a id="cui_stack_trace"></a>[Stack trace](ui/gui/more-developer-tools/stack-trace.md) (`cui_stack_trace`)
@@ -858,7 +859,7 @@ screenshots and FPAS examples.
 - [x] <a id="cui_response_status"></a>[HTTP response status](ui/gui/more-developer-tools/http-response-status.md) (`cui_response_status`)
 - [x] <a id="cui_uptime"></a>[Uptime bars](ui/gui/more-developer-tools/uptime.md) (`cui_uptime`)
 - [x] <a id="cui_time_histogram"></a>[Time histogram](ui/gui/more-developer-tools/time-histogram.md) (`cui_time_histogram`)
-- [x] <a id="cui_coverage"></a>[Coverage](ui/gui/more-developer-tools/coverage.md) (`cui_coverage`)
+- [x] <a id="cui_coverage"></a>[Coverage](ui/gui/more-developer-tools/coverage.md) (`cui_coverage`): `Plain` omits the surface.
 - [x] <a id="cui_blame"></a>[Blame](ui/gui/more-developer-tools/blame.md) (`cui_blame`)
 - [x] <a id="cui_feature_flags"></a>[Feature flags](ui/gui/more-developer-tools/feature-flags.md) (`cui_feature_flags`)
 - [x] <a id="cui_api_explorer"></a>[API explorer](ui/gui/more-developer-tools/api-explorer.md) (`cui_api_explorer`)
@@ -1010,9 +1011,9 @@ See [Planning](ui/gui/planning/README.md) for screenshots and FPAS examples.
 
 - [x] <a id="cui_kanban_begin"></a>[Kanban board, columns, and cards](ui/gui/planning/kanban.md) (`cui_kanban_begin`, `cui_kanban_column_begin`,
   `cui_kanban_card_begin`): native columns, composed card content and drag between columns.
-- [x] <a id="cui_week_calendar"></a>[Week calendar](ui/gui/planning/week-calendar.md) (`cui_week_calendar`): native weekly events with keyboard move and resize.
+- [x] <a id="cui_week_calendar"></a>[Week calendar](ui/gui/planning/week-calendar.md) (`cui_week_calendar`): native weekly events with keyboard move and resize. `Plain` omits the surface.
 - [x] <a id="cui_month_calendar"></a>[Month calendar](ui/gui/planning/month-calendar.md) (`cui_month_calendar`): native month navigation, date selection and event indicators.
-- [x] <a id="cui_gantt"></a>[Gantt chart](ui/gui/planning/gantt.md) (`cui_gantt`): native tasks, milestones, dependencies, keyboard editing and height control.
+- [x] <a id="cui_gantt"></a>[Gantt chart](ui/gui/planning/gantt.md) (`cui_gantt`): native tasks, milestones, dependencies, keyboard editing and height control. `Plain` omits the surface.
 
 See the [Planning gallery comparison](future/cui-compare/README.md#planning-evidence)
 for layout and input checks against the original page. Read-only week events
@@ -1031,7 +1032,7 @@ and Gantt tasks support activation. [Planning API][fpas-files-planning]
   `cui_node_begin`, `cui_node_input`, `cui_node_output`,
   `cui_node_content_begin`, `cui_node_link`): Canvas and bars uses the original
   three-node graph; the native test covers node dragging, wheel zoom and the
-  disabled-input behavior.
+  disabled-input behavior. `Plain` omits the background and border.
 
 ### Canvas and bars
 

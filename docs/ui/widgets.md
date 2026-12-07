@@ -55,6 +55,7 @@ and input support. [GUI adapter](gui/host.md),
 | Reactions and user menus | | | Yes |
 | Popover and confirmation popover anchored to a button | | | Yes |
 | Tooltip attached to a single control | | | Yes |
+| Click-on-press scope | | | Yes |
 | Checkbox with checked, unchecked and mixed states, or a switch with an on/off state | Yes | Yes | Yes |
 | Radio group with one model-owned selection | Yes | Yes | Yes |
 | Select with optional search and model-owned choice | Yes | Yes | Yes |
@@ -74,6 +75,7 @@ and input support. [GUI adapter](gui/host.md),
 | Table with text cells, sortable headings and selectable rows | Yes | Yes | Yes |
 | Filter bar with search and multi-value fields | Yes | Yes | Yes |
 | Keyboard panning of wide text tables | | Yes | |
+| Plain table without its surface | | | Yes |
 | Tree branches and leaves, searchable command palette and log console | Yes | Yes | Yes |
 | Selection list with model-owned selection and separate activation | | Yes | |
 | Sidebar navigation | Yes | Yes | Yes |
@@ -201,6 +203,14 @@ using Start, Center, End, Between or Around.
 These controls and non-default justification require the graphical profile.
 Overview demonstrates the metrics and team grid. Feedback demonstrates the
 two-column cards, status badges, avatar group and empty-state action.
+
+## Plain surfaces
+
+Set `Options.Plain` to omit a widget's own surface, border and rounded
+corners. Use it when a card or a panel already supplies the surface.
+`Tables`, `JsonViews`, `WeekCalendars`, `Gantts`, `NodeEditors`,
+`DependencyGraphs` and `Coverages` have the option. The widget keeps its
+content and input.
 
 ## Guided tour
 
@@ -1670,7 +1680,7 @@ respective stages after preflight.
 ## Source files
 
 <details>
-<summary>Browse 84 source files</summary>
+<summary>Browse 85 source files</summary>
 
 - `src/Fpas.Ui/`
   - [Composition.fpas](../../src/Fpas.Ui/Composition.fpas)
@@ -1774,5 +1784,7 @@ respective stages after preflight.
 - `src/Fpas.Ui/Widgets/Theming/`
   - [ThemeMetrics.fpas](../../src/Fpas.Ui/Widgets/Theming/ThemeMetrics.fpas)
   - [Themes.fpas](../../src/Fpas.Ui/Widgets/Theming/Themes.fpas)
+- `tests/Fpas.Ui.Gui.Cui.Tests/Display/`
+  - [CuiPlainSurfaceTests.cs](../../tests/Fpas.Ui.Gui.Cui.Tests/Display/CuiPlainSurfaceTests.cs)
 
 </details>

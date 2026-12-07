@@ -40,6 +40,7 @@ end unit;
 | `MaximumZoom` | Zero or a value at or below the minimum uses the greater of 2 and the effective minimum. |
 | `HideGrid` | False. Set to true to hide the canvas grid. |
 | `Minimap` | False. Set to true to add a navigable graph overview. |
+| `Plain` | False. Set to true to omit the background and border. |
 | `Enabled` | True. Set to false to disable input and proposals. |
 | `ObservedStatus` | Null. Supply the model's last `Status` to receive updates. Start with `new Status()`. |
 

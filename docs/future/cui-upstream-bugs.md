@@ -1474,3 +1474,16 @@ accept it. The upstream CI jobs for MSVC with and without text shaping fail on
 The CUI library compiles with MSVC. FPAS builds only the amalgamated library,
 so the FPAS binding needs no workaround. Run the CUI tests under WSL with GCC or
 Clang until upstream fixes the test file.
+
+<a id="cui-180"></a>
+
+## CUI-180 — A full click-on-press stack can end its enclosing scope
+
+At CUI revision `094e16c`, `cui_push_click_on_press` ignores a push when its
+32 entries are full, but `cui_pop_click_on_press` still pops. Balanced scopes
+past the limit therefore remove an enclosing entry. With one outer scope that
+activates on press and 32 nested scopes, the outer scope activates on release
+after the nested scopes end.
+
+`CuiWindow.ClickOnPressScope` rejects a scope when 32 scopes are open, so FPAS
+never pushes past the limit.

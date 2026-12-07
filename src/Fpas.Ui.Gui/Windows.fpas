@@ -25,6 +25,12 @@ public type Info = record
   public FileDragActive: bool;
   // Number of files in the last frame's unclaimed drop.
   public DroppedFileCount: int;
+  // Material in use behind the window, after any platform fallback.
+  public Backdrop: Cui.CuiWindowBackdrop;
+  // Opacity of the translucent background, from 0 (transparent) to 255 (opaque).
+  public BackdropOpacity: byte;
+  // Whether the application draws the title bar in place of the system caption.
+  public CustomTitleBar: bool;
 end record;
 
 // Changes how the owner window is shown.
@@ -86,6 +92,48 @@ public type SizeRequest of TMsg = record implements Mvu.HostExtension of TMsg
   public function Map of TNext(Messages: function(TMsg): TNext): Mvu.HostExtension of TNext;
   begin
     return new SizeRequest of TNext(self.Width, self.Height);
+  end function;
+end record;
+
+// Changes the material behind the owner window.
+// ## Type parameters
+// - `TMsg`: Application message type.
+public type BackdropRequest of TMsg = record implements Mvu.HostExtension of TMsg
+  // Requested material.
+  public Backdrop: Cui.CuiWindowBackdrop;
+  // Opacity of the translucent background, from 0 (transparent) to 255 (opaque).
+  public Opacity: byte;
+
+  // Retains the backdrop request in a parent message space.
+  // ## Type parameters
+  // - `TNext`: Parent message type.
+  // ## Parameters
+  // - `Messages`: Mapper for child messages.
+  // ## Returns
+  // The parent backdrop request.
+  public function Map of TNext(Messages: function(TMsg): TNext): Mvu.HostExtension of TNext;
+  begin
+    return new BackdropRequest of TNext(self.Backdrop, self.Opacity);
+  end function;
+end record;
+
+// Switches between the system caption and the view's title bar.
+// ## Type parameters
+// - `TMsg`: Application message type.
+public type TitleBarRequest of TMsg = record implements Mvu.HostExtension of TMsg
+  // Whether the view draws the title bar.
+  public Custom: bool;
+
+  // Retains the title bar request in a parent message space.
+  // ## Type parameters
+  // - `TNext`: Parent message type.
+  // ## Parameters
+  // - `Messages`: Mapper for child messages.
+  // ## Returns
+  // The parent title bar request.
+  public function Map of TNext(Messages: function(TMsg): TNext): Mvu.HostExtension of TNext;
+  begin
+    return new TitleBarRequest of TNext(self.Custom);
   end function;
 end record;
 
@@ -210,6 +258,43 @@ end function;
 public function MoveTo of TMsg(X: int; Y: int): Mvu.Command of TMsg;
 begin
   return (Mvu.Command of TMsg).Host(Mvu.HostRequest.Extension(new MoveRequest of TMsg(X, Y)));
+end function;
+
+// Changes the material behind the window. Windows maps the material to Mica,
+// Acrylic, a blur or a translucent background; other platforms keep the window
+// opaque. Read `Info.Backdrop` after the next frame for the material in use.
+// ## Type parameters
+// - `TMsg`: Application message type.
+// ## Parameters
+// - `Backdrop`: Requested material.
+// - `Opacity`: Opacity of the translucent background, from 0 (transparent) to 255 (opaque).
+// ## Returns
+// The graphical window command.
+public function SetBackdrop of TMsg(
+  Backdrop: Cui.CuiWindowBackdrop;
+  Opacity: byte := 0
+): Mvu.Command of TMsg;
+begin
+  return (Mvu.Command of TMsg).Host(
+    Mvu.HostRequest.Extension(new BackdropRequest of TMsg(Backdrop, Opacity))
+  );
+end function;
+
+// Switches between the system caption and the view's `TitleBars.TitleBar` on
+// Windows. Other platforms keep their caption. Read `Info.CustomTitleBar` for the
+// result; a translucent or always-blurred window without composition keeps a
+// custom title bar.
+// ## Type parameters
+// - `TMsg`: Application message type.
+// ## Parameters
+// - `Custom`: Whether the view draws the title bar.
+// ## Returns
+// The graphical window command.
+public function SetCustomTitleBar of TMsg(Custom: bool): Mvu.Command of TMsg;
+begin
+  return (Mvu.Command of TMsg).Host(
+    Mvu.HostRequest.Extension(new TitleBarRequest of TMsg(Custom))
+  );
 end function;
 
 // Reads the window's normal size and place and whether it is or comes back

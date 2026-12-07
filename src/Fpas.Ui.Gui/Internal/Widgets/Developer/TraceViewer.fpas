@@ -5,6 +5,7 @@ unit Fpas.Ui.Gui.Internal.Widgets.Developer.TraceViewer;
 uses Fpas.Ui.Gui.Cui.Widgets.Developer as CuiDeveloper;
 uses Fpas.Ui.Gui.Internal.Core.Context as C;
 uses Fpas.Ui.Gui.Internal.Core.Parts as P;
+uses Fpas.Ui.Gui.Internal.Data.ChartData as ChartData;
 uses Fpas.Ui.Gui.Internal.Layout.Sizing as S;
 uses Fpas.Ui.Widgets.Developer.TraceViewers as D;
 
@@ -110,7 +111,8 @@ begin
     Width.Value,
     Enabled,
     Links.ToArray(),
-    C.WantsFocus of TMsg(Frame, Id, Token, Enabled)
+    C.WantsFocus of TMsg(Frame, Id, Token, Enabled),
+    ChartData.Colors(Settings.Colors)
   );
   const Result: CuiDeveloper.CuiDevResult := Native.Edit;
   const Hovered: D.Hover := new D.Hover(Result.Hover, Native.HoveredLink);

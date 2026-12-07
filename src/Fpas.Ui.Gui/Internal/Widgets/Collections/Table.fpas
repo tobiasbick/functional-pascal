@@ -86,7 +86,7 @@ begin
   end if;
   const Proposed: CuiCollections.CuiTableSort := Frame.Window.BeginTable(
     C.Token('table', Id), Native, Height.Kind, Height.Value, Settings.Striped, Settings.Compact,
-    OnSelect <> null, Enabled, OldColumn, OldDescending, Focus, Track, RevealRow
+    OnSelect <> null, Enabled, OldColumn, OldDescending, Focus, Track, RevealRow, Settings.Plain
   );
   if Enabled and (Proposed.Column <> OldColumn or Proposed.Descending <> OldDescending) then
     case OnSort of

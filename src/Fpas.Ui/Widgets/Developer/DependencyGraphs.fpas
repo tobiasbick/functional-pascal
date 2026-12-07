@@ -43,6 +43,8 @@ public type Options = record
   public Height: float := 0.0F;
   // Top Down supplied to CUI.
   public TopDown: bool := false;
+  // Omits the native background and border.
+  public Plain: bool := false;
   // Whether the widget accepts interaction.
   public Enabled: bool := true;
   // Last reported hover index. Null omits messages caused only by hover.

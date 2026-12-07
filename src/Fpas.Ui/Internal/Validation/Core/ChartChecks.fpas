@@ -61,6 +61,22 @@ begin
   end case;
 end procedure;
 
+// Validates a span palette. Each entry needs an explicit theme or RGBA color.
+// ## Parameters
+// - `Values`: Palette colors.
+// - `At`: Diagnostic location.
+public procedure Palette(Values: array of C.Color; At: string);
+begin
+  for Value: C.Color in Values do
+    case Value of
+      when C.Color.Automatic:
+        R.Reject(At, 'A span palette needs theme or RGBA colors.');
+      else
+        Color(Value, At);
+    end case;
+  end for;
+end procedure;
+
 // Validates a native chart annotation.
 // ## Parameters
 // - `Value`: Annotation kind, coordinates and appearance.

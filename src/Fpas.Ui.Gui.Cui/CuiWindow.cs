@@ -49,10 +49,16 @@ public sealed partial class CuiWindow : IDisposable
     /// <param name="hidden">Whether to create the window without showing it.</param>
     /// <param name="readingDirection">Inherit, left-to-right, right-to-left, or automatic, in native order.</param>
     /// <param name="customTitleBar">On Windows, remove the system caption so the app draws <see cref="BeginTitleBar"/>; other platforms keep theirs.</param>
+    /// <param name="backdrop">
+    /// The material requested before the window is shown; null creates an ordinary window. Any value, including
+    /// <see cref="CuiWindowBackdrop.None"/>, prepares a Windows window for later backdrop changes.
+    /// </param>
+    /// <param name="backdropOpacity">Opacity of the translucent background, from 0 (transparent) to 255 (opaque).</param>
     public CuiWindow(string title, int width = 640, int height = 480,
         CuiRenderer renderer = CuiRenderer.Auto, bool continuous = false, CuiWindowPlacement? placement = null,
         int minimumWidth = 0, int minimumHeight = 0, bool fixedSize = false, string appId = "",
-        bool noVsync = false, bool hidden = false, int readingDirection = 0, bool customTitleBar = false)
+        bool noVsync = false, bool hidden = false, int readingDirection = 0, bool customTitleBar = false,
+        CuiWindowBackdrop? backdrop = null, byte backdropOpacity = 0)
     {
         Utf8.Validate(title, nameof(title));
         Utf8.Validate(appId, nameof(appId));
@@ -67,6 +73,7 @@ public sealed partial class CuiWindow : IDisposable
         ArgumentOutOfRangeException.ThrowIfLessThan(height, 1);
         if (!Enum.IsDefined(renderer)) throw new ArgumentOutOfRangeException(nameof(renderer));
         if (readingDirection is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(readingDirection));
+        if (backdrop is { } material && !Enum.IsDefined(material)) throw new ArgumentOutOfRangeException(nameof(backdrop));
         // CUI leaves the window's OpenGL context current on the creating thread.
         if (openGlWindow)
         {
@@ -79,7 +86,7 @@ public sealed partial class CuiWindow : IDisposable
             placement.HasValue ? 1 : 0, at.X, at.Y, at.HasPosition ? 1 : 0,
             at.State == CuiWindowState.Maximized ? 1 : 0,
             minimumWidth, minimumHeight, fixedSize ? 1 : 0, Optional(appId), noVsync ? 1 : 0, hidden ? 1 : 0,
-            readingDirection, customTitleBar ? 1 : 0);
+            readingDirection, customTitleBar ? 1 : 0, backdrop.HasValue ? (int)backdrop.Value : -1, backdropOpacity);
         if (app == 0) throw new InvalidOperationException("CUI could not create a window. Check the native display connection.");
         wakeTarget = NativeMethods.OpenWakeTarget(app);
         if (wakeTarget == 0)

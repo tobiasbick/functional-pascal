@@ -17,15 +17,16 @@ public sealed partial class CuiWindow
     /// <param name="Width">Width supplied to CUI.</param>
     /// <param name="Enabled">Enabled supplied to CUI.</param>
     /// <param name="Focus">Whether to request keyboard focus for the file list.</param>
+    /// <param name="Plain">Whether to omit the tree's surface, border and rounded corners.</param>
     /// <returns>The activated file in Action and aggregate line percentage in X.</returns>
-    public unsafe CuiDevResult Coverage(string Id, CuiDevCoverageFile[] Files, float Height, float Low, float High, int WidthKind, float Width, bool Enabled, bool Focus = false)
+    public unsafe CuiDevResult Coverage(string Id, CuiDevCoverageFile[] Files, float Height, float Low, float High, int WidthKind, float Width, bool Enabled, bool Focus = false, bool Plain = false)
     {
         CheckFrame();
         CheckExtent(WidthKind, Width, nameof(Width));
         if (!float.IsFinite(Height))
             throw new ArgumentOutOfRangeException(nameof(Height));
         using var memory = new ChartMemory();
-        var flags = (Enabled ? 1 : 0) | (Focus ? 2 : 0);
+        var flags = (Enabled ? 1 : 0) | (Focus ? 2 : 0) | (Plain ? 4 : 0);
         NativeMethods.DevCoverage(context, Stable(Id), PackCoverageFile(memory, Files), Files.Length, Height, Low, High, WidthKind, Width, flags, out var result);
         return result.ToManaged();
     }

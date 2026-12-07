@@ -255,6 +255,7 @@ begin
       LR.CheckExtent(Settings.Width, Profile, At);
       Chart.Distance(Settings.Height, At);
       Chart.Distance(Settings.RowHeight, At);
+      Chart.Palette(Settings.Colors, At);
       SelectionIndex(Selection, Spans.Length, At);
       if not Sys.Double.IsFinite(Value.Start) or not Sys.Double.IsFinite(Value.End)
         or not Sys.Double.IsFinite(Value.MarkStart) or not Sys.Double.IsFinite(Value.MarkEnd)

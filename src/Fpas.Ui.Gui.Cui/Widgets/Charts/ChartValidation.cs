@@ -25,6 +25,14 @@ public sealed partial class CuiWindow
         return double.IsFinite(first) && double.IsFinite(last) && first + step > first && last + step > last;
     }
 
+    private static CuiChartColor[] CheckSpanColors(CuiChartColor[]? colors, string parameter)
+    {
+        colors ??= [];
+        foreach (var color in colors)
+            if (!color.IsValid || color.Palette == 0) throw new ArgumentOutOfRangeException(parameter);
+        return colors;
+    }
+
     private static void CheckChartColor(CuiChartColor color)
     {
         if (!color.IsValid) throw new ArgumentOutOfRangeException(nameof(color));

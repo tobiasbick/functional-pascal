@@ -41,6 +41,8 @@ public type Options = record
   public Low: float := 0.0F;
   // Upper percentage threshold for the line, branch and function colors. Zero uses 80.
   public High: float := 0.0F;
+  // Omits the native surface, border and rounded corners.
+  public Plain: bool := false;
   // Whether the widget accepts interaction.
   public Enabled: bool := true;
   // Last reported line percentage. Null omits messages caused only by a changed aggregate.

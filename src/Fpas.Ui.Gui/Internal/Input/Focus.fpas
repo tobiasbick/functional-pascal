@@ -1185,6 +1185,8 @@ begin
       if not Disabled then
         return First of TMsg(Child, Prepared, Preferred);
       end if;
+    when E.Element.ClickOnPressScope(const Child: E.Element of TMsg, _):
+      return First of TMsg(Child, Prepared, Preferred);
     when E.Element.Styled(const Child: E.Element of TMsg, _):
       return First of TMsg(Child, Prepared, Preferred);
     when E.Element.Framed(const Child: E.Element of TMsg, _):

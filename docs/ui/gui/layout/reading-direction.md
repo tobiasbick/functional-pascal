@@ -56,8 +56,12 @@ Set `Desktop.Options.ReadingDirection` to configure the whole window.
 override one text element. Text Start and End follow the resolved direction.
 Left and Right select physical edges. Native floating layers inherit from
 their opening container, and native horizontal scrolling follows the area’s
-direction. Canvas coordinates stay physical. CUI’s filled text fields still
-edit left to right.
+direction. Canvas coordinates stay physical.
+
+A single-line text field follows the direction of its own text, not the
+container direction. Hebrew, Arabic and mixed text starts at the right edge,
+and Left and Right move the caret in reading order. Latin text starts at the
+left edge. Text areas, password fields and IME composition edit left to right.
 
 ## See also
 
@@ -76,3 +80,4 @@ edit left to right.
 - [Desktop.fpas](../../../../src/Fpas.Ui.Gui/Desktop.fpas)
 - [Texts.fpas](../../../../src/Fpas.Ui/Widgets/Display/Texts.fpas)
 - [Layout direction conversion](../../../../src/Fpas.Ui.Gui/Internal/Layout/Sizing.fpas)
+- [CuiTextFieldDirectionTests.cs](../../../../tests/Fpas.Ui.Gui.Cui.Tests/Inputs/CuiTextFieldDirectionTests.cs)

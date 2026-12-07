@@ -131,7 +131,10 @@ begin
     ), E.Element.Styled(
       const Child: E.Element of TMsg,
       _
-    ), E.Element.DisabledScope(const Child: E.Element of TMsg, _):
+    ), E.Element.DisabledScope(
+      const Child: E.Element of TMsg,
+      _
+    ), E.Element.ClickOnPressScope(const Child: E.Element of TMsg, _):
       return HasAnchor of TMsg(Child, Subviews);
     when E.Element.Deferred(const Id: string, _):
       return HasAnchor of TMsg(Subviews[Id].Tree, Subviews);

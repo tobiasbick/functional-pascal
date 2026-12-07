@@ -44,6 +44,8 @@ public type Options = record
   public Height: L.Extent := L.Extent.Content;
   // Disables moving and resizing.
   public ReadOnly: bool := false;
+  // Omits the native surface, border and rounded corners.
+  public Plain: bool := false;
   // Accepts input.
   public Enabled: bool := true;
 end record;

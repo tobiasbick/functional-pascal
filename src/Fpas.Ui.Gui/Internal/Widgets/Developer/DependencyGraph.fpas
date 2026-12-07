@@ -69,7 +69,8 @@ begin
     Width.Kind,
     Width.Value,
     Enabled,
-    C.WantsFocus of TMsg(Frame, Id, Token, Enabled)
+    C.WantsFocus of TMsg(Frame, Id, Token, Enabled),
+    Settings.Plain
   );
   P.Root of TMsg(Frame, Id, Role, '', Enabled, (Selection ?? Result.Index).ToString());
   const HoverChanged: bool := Settings.Hovered <> null and Settings.Hovered <> Result.Hover;

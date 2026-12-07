@@ -62,7 +62,8 @@ begin
     Width.Kind,
     Width.Value,
     Enabled,
-    C.WantsFocus of TMsg(Frame, Id, Token, Enabled)
+    C.WantsFocus of TMsg(Frame, Id, Token, Enabled),
+    Settings.Plain
   );
   P.Root of TMsg(Frame, Id, Role, '', Enabled, Result.X.ToString());
   const Lines: float := cast Result.X as float;

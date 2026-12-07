@@ -70,6 +70,8 @@ the window. [Native close decisions](../host.md#application-lifecycle)
 | `Minimize of TMsg()` | Minimizes it to the taskbar or dock. |
 | `Restore of TMsg()` | Undoes a maximize or a minimize. A window minimized from maximized comes back maximized. |
 | `MoveTo of TMsg(X, Y)` | Places the top-left corner of the content. |
+| `SetBackdrop of TMsg(Backdrop, Opacity)` | Requests the material behind the window. See [Backdrop](#backdrop). |
+| `SetCustomTitleBar of TMsg(Custom)` | Switches between the system caption and the view's [title bar](title-bar.md) on Windows. |
 | `ReadPlacement of TMsg(OnRead)` | Sends the window's `Cui.CuiWindowPlacement` to the update. |
 | `ReadInfo of TMsg(OnRead)` | Sends the current `Windows.Info` to the update. |
 
@@ -97,6 +99,8 @@ A manually driven session can call `Session.InspectWindow()` on the window owner
 | `Focused` | Whether the window has native focus. |
 | `FileDragActive` | Whether the platform reports files being dragged over the window. |
 | `DroppedFileCount` | Number of files left unclaimed in the most recently presented frame. |
+| `Backdrop / BackdropOpacity` | Material in use after any platform fallback, and the opacity of the translucent background. |
+| `CustomTitleBar` | Whether the view draws the title bar in place of the system caption. |
 
 CUI reports drag hover where the platform supplies it. A dropzone that
 claims a drop receives its paths and leaves the window count at zero.
@@ -105,6 +109,32 @@ a frame. Read it after the dropzones to give them first access.
 Between frames it reads the last presented count. Each presented frame
 updates that count.
 
+## Backdrop
+
+A backdrop shows a material behind the window. The window background is
+transparent where the material shows. Widgets stay opaque.
+
+| `Cui.CuiWindowBackdrop` | Material on Windows 11 |
+| --- | --- |
+| `None` | An opaque window. |
+| `Translucent` | The desktop shows through. `Opacity` sets how much: 0 is transparent and 255 is opaque. |
+| `Blur` | A blur behind the window while the window has focus. |
+| `BlurAlways` | A blur that stays when the window loses focus. |
+| `Window` | Mica. |
+| `Sidebar` | Mica Alt. |
+| `Popover` | Desktop Acrylic. |
+
+Set `Desktop.Options.Backdrop` to request a material before the window shows.
+The default `null` creates an ordinary window. Any value, `None` included,
+prepares a Windows window for later `SetBackdrop` commands. A window without
+this preparation uses a layered fallback for translucency and the always-on
+blur. The fallback window has no system caption, so draw a
+[title bar](title-bar.md) there.
+
+Only Windows applies a backdrop. Other platforms keep the window opaque.
+A blur can stay pending until the window presents a visible frame. Read
+`Windows.Info.Backdrop` after the next frame for the material in use.
+
 ## Platform behavior
 
 Keep the position only to pass it back. A place on a monitor that is no longer
@@ -112,6 +142,7 @@ there is left to the system, and the size is clamped to CUI's minimum window
 size. A fixed-size window ignores maximize requests.
 `CustomTitleBar` replaces the Windows caption with the view's
 [title bar](title-bar.md); other platforms keep their title bar.
+`SetCustomTitleBar` changes this choice on an open Windows window.
 On X11 the window manager carries out state changes in its own time, so
 a new state can take a few frames to show. A window manager without EWMH
 support ignores them. Wayland lets a window neither read nor choose its place.
@@ -129,12 +160,15 @@ support ignores them. Wayland lets a window neither read nor choose its place.
 - [Window observation tests](../../../../tests/Fpas.Ui.Gui.Cui.Tests/Windowing/CuiWindowObservationTests.cs)
 
 - `src/Fpas.Ui.Gui.Cui/Hosting/`
+  - [CuiWindow.Backdrop.cs](../../../../src/Fpas.Ui.Gui.Cui/Hosting/CuiWindow.Backdrop.cs)
   - [CuiWindow.Placement.cs](../../../../src/Fpas.Ui.Gui.Cui/Hosting/CuiWindow.Placement.cs)
 - `src/Fpas.Ui.Gui.Cui/Interop/Hosting/`
+  - [NativeMethods.Backdrop.cs](../../../../src/Fpas.Ui.Gui.Cui/Interop/Hosting/NativeMethods.Backdrop.cs)
   - [NativeMethods.Window.cs](../../../../src/Fpas.Ui.Gui.Cui/Interop/Hosting/NativeMethods.Window.cs)
 - `src/Fpas.Ui.Gui.Cui/native/host/`
   - [window_state.c](../../../../src/Fpas.Ui.Gui.Cui/native/host/window_state.c)
 - `tests/Fpas.Ui.Gui.Cui.Tests/Windowing/`
+  - [CuiBackdropTests.cs](../../../../tests/Fpas.Ui.Gui.Cui.Tests/Windowing/CuiBackdropTests.cs)
   - [CuiPlacementTests.cs](../../../../tests/Fpas.Ui.Gui.Cui.Tests/Windowing/CuiPlacementTests.cs)
   - [CuiPresentationTests.cs](../../../../tests/Fpas.Ui.Gui.Cui.Tests/Windowing/CuiPresentationTests.cs)
   - [CuiWindowTests.cs](../../../../tests/Fpas.Ui.Gui.Cui.Tests/Windowing/CuiWindowTests.cs)

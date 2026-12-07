@@ -14,7 +14,7 @@ internal static partial class NativeMethods
     internal static partial nint Create(string title, int width, int height, int renderer, int continuous,
         int placed, int x, int y, int hasPosition, int maximized,
         int minimumWidth, int minimumHeight, int fixedSize, string? appId, int noVsync, int hidden,
-        int readingDirection, int customTitleBar);
+        int readingDirection, int customTitleBar, int backdrop, int backdropOpacity);
 
     [LibraryImport(Library, EntryPoint = "cui_app_destroy")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -51,6 +51,14 @@ internal static partial class NativeMethods
     [LibraryImport(Library, EntryPoint = "cui_pop_disabled")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void PopDisabled(nint context);
+
+    [LibraryImport(Library, EntryPoint = "cui_push_click_on_press")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void PushClickOnPress(nint context, byte enabled);
+
+    [LibraryImport(Library, EntryPoint = "cui_pop_click_on_press")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void PopClickOnPress(nint context);
 
     [LibraryImport(Library, EntryPoint = "fpas_cui_disabled_scope")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

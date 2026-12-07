@@ -40,6 +40,9 @@ end unit;
 Open the window with `Desktop.Options.CustomTitleBar` set to `true` to
 replace the Windows caption with this bar. Draw a title bar in every view
 of such a window: without it the window has no caption to move it by.
+Send `Windows.SetCustomTitleBar` to switch an open Windows window between
+the system caption and this bar. `Windows.Info.CustomTitleBar` reports the
+current choice.
 
 ## Options and defaults
 

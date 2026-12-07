@@ -351,6 +351,8 @@ begin
       if not Disabled then
         return TopModal of TMsg(Child, Prepared, Previous);
       end if;
+    when E.Element.ClickOnPressScope(const Child: E.Element of TMsg, _):
+      return TopModal of TMsg(Child, Prepared, Previous);
     when E.Element.SwipeRow(
       _,
       const Child: E.Element of TMsg,

@@ -31,11 +31,13 @@ public sealed partial class CuiWindow
     /// <param name="widthKind">Native width kind.</param>
     /// <param name="width">Native width value.</param>
     /// <param name="flags">Native adapter options.</param>
+    /// <param name="colors">Span palette indexed by color key, or null for the six series colors. Automatic entries are rejected.</param>
     /// <returns>The proposed edit or observation.</returns>
-    public unsafe CuiFlameRange? FlameGraph(string id, CuiFlameSpan[] spans, CuiFlameRange view, double minimum, float height, float rowHeight, int widthKind, float width, int flags)
+    public unsafe CuiFlameRange? FlameGraph(string id, CuiFlameSpan[] spans, CuiFlameRange view, double minimum, float height, float rowHeight, int widthKind, float width, int flags, CuiChartColor[]? colors = null)
     {
         CheckFrame();
         CheckExtent(widthKind, width, nameof(width));
+        var palette = CheckSpanColors(colors, nameof(colors));
         using var memory = new ChartMemory();
         var native = new NativeFlameSpan[spans.Length];
         for (int index = 0; index < native.Length; index++)
@@ -45,7 +47,8 @@ public sealed partial class CuiWindow
         }
         var state = new NativeFlameRange { Start = view.Start, End = view.End, Scroll = view.Scroll, Selected = view.Selected, Zoomed = -1 };
         fixed (NativeFlameSpan* data = native)
-            return NativeMethods.FlameGraph(context, Stable(id), data, native.Length, ref state, minimum, height, rowHeight, widthKind, width, flags) == 0
+            return NativeMethods.FlameGraph(context, Stable(id), data, native.Length, ref state, minimum, height, rowHeight, widthKind, width, flags,
+                memory.Palettes(palette), memory.Rgba(palette), palette.Length) == 0
                 ? null
                 : new(state.Start, state.End, state.Scroll, state.Selected, state.Zoomed,
                     state.Hovered, state.ViewChanged != 0, state.SelectionChanged != 0);

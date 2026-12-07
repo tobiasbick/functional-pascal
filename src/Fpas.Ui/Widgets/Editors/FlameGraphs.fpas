@@ -4,6 +4,7 @@ unit Fpas.Ui.Widgets.Editors.FlameGraphs;
 
 uses Fpas.Ui.Elements as E;
 uses Fpas.Ui.Layout as L;
+uses Fpas.Ui.Widgets.Charts.Charts as Charts;
 
 // A timed call span.
 public type Span = record
@@ -55,6 +56,10 @@ public type Options = record
   public RowHeight: float := 0.0F;
   // Deepest zoom in seconds, or zero for the native default.
   public MinimumRange: double := 0.0;
+  // Span colors. A span uses the entry at its color key modulo the count, in one of three shades
+  // that the key divided by the count selects. A zero key hashes the name. An empty array uses
+  // the six series colors. Automatic entries are rejected.
+  public Colors: array of Charts.Color := [];
 end record;
 
 // Creates a graphical FlameGraph.

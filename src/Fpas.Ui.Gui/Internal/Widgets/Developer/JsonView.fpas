@@ -29,7 +29,7 @@ public procedure Draw of TMsg(
 begin
   const Result: CuiDeveloper.CuiJsonViewResult := Frame.Window.JsonView(
     C.Token('json-view', Id), Json, Settings.ExpandDepth,
-    Settings.MaxHeight, Frame.AcceptInput, Settings.MaxNodes
+    Settings.MaxHeight, Frame.AcceptInput, Settings.MaxNodes, Settings.Plain
   );
   const Path: string? := Result.Path;
   if Frame.AcceptInput and Result.Changed and Path <> null then

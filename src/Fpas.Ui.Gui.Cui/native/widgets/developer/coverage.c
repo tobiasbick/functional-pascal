@@ -17,7 +17,8 @@ void fpas_cui_coverage(cui_ctx *ui, const char *id, const cui_coverage_file *fil
     uint8_t keys[CUI_KEY_COUNT];
     const bool muted = enabled && fpas_dev_save_keys(ui, list, keys);
     *out = fpas_dev_empty();
-    const cui_coverage_opts o = { .width = fpas_extent(width_kind, width), .height = height, .low = low, .high = high };
+    const cui_coverage_opts o = { .width = fpas_extent(width_kind, width), .height = height, .low = low, .high = high,
+        .plain = (flags & 4) != 0 };
     const cui_id state_key = key ^ 0xC0E1u;
     fpas_own(ui, key, state_key, viewport, 0);
     fpas_owned_state *owner = cui_state(ui, fpas_owner_key(key), sizeof *owner);

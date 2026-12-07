@@ -50,7 +50,7 @@ static void flame(void) {
         if (frame == 2) press(ui, CUI_KEY_DOWN, 0);
         if (frame == 4) press(ui, CUI_KEY_ENTER, 0);
         cui_begin_frame(ui, .016f);
-        if (fpas_cui_flame_graph(ui,"graph",spans,3,&range,0,180,0,1,0,frame == 0 ? 3 : 1)
+        if (fpas_cui_flame_graph(ui,"graph",spans,3,&range,0,180,0,1,0,frame == 0 ? 3 : 1,NULL,NULL,0)
             && range.zoomed >= 0) zoom = range.zoomed;
         cui_end_frame(ui);
     }
@@ -141,7 +141,7 @@ static void disabled_wheel(bool native) {
             if (frame == 3) cui_input_scroll(ui, 0, 1);
             cui_begin_frame(ui, .016f);
             if (!native) {
-                if (widget == 0) fpas_cui_flame_graph(ui, "disabled", spans, 2, &flame, 0, 170, 0, 1, 0, 0);
+                if (widget == 0) fpas_cui_flame_graph(ui, "disabled", spans, 2, &flame, 0, 170, 0, 1, 0, 0, NULL, NULL, 0);
                 else fpas_cui_timeline_editor(ui, "disabled", &track, 1, &timeline, &options);
             } else {
                 cui_push_disabled(ui, true);

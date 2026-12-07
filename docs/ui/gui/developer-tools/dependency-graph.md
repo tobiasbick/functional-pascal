@@ -39,6 +39,7 @@ end unit;
 | `TopDown / Width / Height / Enabled` | false / Fill / 0 / true. TopDown stacks the layers vertically. Height zero uses 360 logical units. |
 | `Selection` | Pass the selected node, minus one for none, or null to let CUI retain the selection. |
 | `Hovered` | null. Set minus one to start tracking hover. Store the last `Event.Hovered` value to receive changes only. |
+| `Plain` | false. True omits the background and border. |
 
 ## Interaction
 

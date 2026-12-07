@@ -26,7 +26,7 @@ void fpas_cui_dependency_graph(cui_ctx *ui, const char *id, const cui_graph_node
     }
     *out = fpas_dev_empty();
     const cui_graph_opts options = { .width = fpas_extent(width_kind, width), .height = height,
-        .top_down = top_down != 0, .selected = retained ? NULL : &selection };
+        .top_down = top_down != 0, .selected = retained ? NULL : &selection, .plain = (flags & 4) != 0 };
     uint8_t keys[CUI_KEY_COUNT];
     const bool muted = allowed && fpas_dev_save_keys(ui, key, keys);
     cui_push_disabled(ui, !allowed);

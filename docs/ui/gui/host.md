@@ -25,9 +25,11 @@ Set `Placement` to open at a saved place, maximized if it was; see
 `Continuous` requests frames while idle, for example for video.
 `NoVsync` lets OpenGL present without waiting for vertical sync.
 `Hidden` creates the window without showing it, for example for off-screen tests.
+`Continuous`, `NoVsync` and `Hidden` default to false.
 `ReadingDirection` supplies the direction inherited by the window's widgets.
 See [reading direction](layout/reading-direction.md) for container overrides.
-All three default to false.
+`Backdrop` and `BackdropOpacity` request a material behind the window; see
+[backdrop](app-chrome/window.md#backdrop).
 
 On Windows, CUI temporarily suspends OpenGL vertical sync while the desktop
 animates a maximize, minimize or restore command. Presentation returns to the

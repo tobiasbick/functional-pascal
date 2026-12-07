@@ -11,7 +11,7 @@
  * @param height Logical fixed height or percentage, according to height_kind.
  * @param minimum Minimum zoom.
  * @param maximum Maximum zoom.
- * @param flags Enabled bit one, hide-grid bit two, minimap bit four.
+ * @param flags Enabled bit one, hide-grid bit two, minimap bit four, plain bit eight.
  * @return Nonzero when begun; pair a successful begin with exactly one end.
  */
 CUI_API int fpas_cui_node_editor_begin(cui_ctx *ui, const char *id, cui_node_view view,

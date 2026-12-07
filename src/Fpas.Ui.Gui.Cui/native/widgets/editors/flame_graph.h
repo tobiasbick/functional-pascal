@@ -23,7 +23,11 @@ typedef struct {
  * @param width_kind Extent kind: content zero, fill one, fixed two, percentage three.
  * @param width Logical fixed width or percentage, according to width_kind.
  * @param flags Enabled bit one and focus-request bit two.
+ * @param palettes Span palette selectors as chart colors, or NULL for the series colors.
+ * @param rgba Packed straight RGBA for explicit palette entries.
+ * @param color_count Number of palette entries.
  * @return Nonzero for an enabled view, selection or zoom proposal.
  */
-CUI_API int fpas_cui_flame_graph(cui_ctx *ui, const char *id, const cui_flame_span *spans, int count, fpas_flame_view *view, double minimum, float height, float row_height, int width_kind, float width, int flags);
+CUI_API int fpas_cui_flame_graph(cui_ctx *ui, const char *id, const cui_flame_span *spans, int count, fpas_flame_view *view, double minimum, float height, float row_height, int width_kind, float width, int flags,
+    const int *palettes, const uint32_t *rgba, int color_count);
 #endif

@@ -29,6 +29,7 @@ type Msg = variant
   Reject;
   Approve;
   Configure;
+  Chrome;
   Failed(Error: Sys.Exception);
 end variant;
 
@@ -86,6 +87,13 @@ procedure VerifyClose(Renderer: Cui.CuiRenderer);
             Frames.Redraw of Msg(0.05F)
           ]
         );
+      when Msg.Chrome:
+        return new Mvu.Transition of (int, Msg)(
+          Model, [
+            Windows.SetBackdrop of Msg(Cui.CuiWindowBackdrop.None, 70),
+            Windows.SetCustomTitleBar of Msg(true)
+          ]
+        );
       when Msg.Failed(const Error: Sys.Exception):
         raise Error;
     end case;
@@ -117,6 +125,13 @@ begin
   Check(
     Window.Size.Width = 480 and Window.Size.Height = 340,
     'Resize did not reach the native owner.'
+  );
+  discard Session.Post(Msg.Chrome);
+  Steps(Session);
+  Check(Window.BackdropOpacity = 70, 'The backdrop request did not reach the native owner.');
+  Check(
+    Window.CustomTitleBar = Sys.OperatingSystem.IsWindows(),
+    'The title bar request did not reach the native owner.'
   );
   Window.RequestClose();
   Steps(Session);
@@ -171,7 +186,9 @@ begin
       AppId := 'org.example.DesktopCommands',
       Continuous := true,
       NoVsync := true,
-      Hidden := true
+      Hidden := true,
+      Backdrop := Cui.CuiWindowBackdrop.None,
+      BackdropOpacity := 90
     ),
     OnCloseRequested := function(): Msg begin
       raise new Sys.InvalidOperationException('Dispose must not prompt for confirmation.');
@@ -181,6 +198,11 @@ begin
   const Info: Windows.Info := Forced.InspectWindow();
   Check(Info.Size.Width = 420 and Info.Size.Height = 300, 'Native size must use logical units.');
   Check(Info.State = Cui.CuiWindowState.Normal, 'The new window must start in normal state.');
+  Check(
+    Info.Backdrop = Cui.CuiWindowBackdrop.None and Info.BackdropOpacity = 90
+    and not Info.CustomTitleBar,
+    'The window must report its backdrop and title bar.'
+  );
   Check(
     Info.Backend <> '' and Info.Backend <> 'unknown',
     'The session must report its native backend.'

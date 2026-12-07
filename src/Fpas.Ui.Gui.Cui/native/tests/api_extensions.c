@@ -37,7 +37,7 @@ static bool pixels(bool trace, bool dark) {
                         fpas_dev_result result;
                         int hover;
                         fpas_cui_trace_viewer(ui, "trace", tracks, 2, spans, 2, NULL, 0,
-                            0, 5, 0, 0, 0, -1, 210, 26, 1, 0, 1, &result, links, 1, &hover);
+                            0, 5, 0, 0, 0, -1, 210, 26, 1, 0, 1, &result, links, 1, &hover, NULL, NULL, 0);
                     } else {
                         cui_trace_view view = {0, 5};
                         int selected = -1;

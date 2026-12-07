@@ -53,6 +53,7 @@ end unit;
 | `RowHeight` | Zero uses 40 logical units. Use a custom height greater than 16 logical units. |
 | `Height` | Content shows the full schedule. Fixed, fill, or percentage height sets a viewport for the whole chart. |
 | `ReadOnly / Enabled` | false / true. ReadOnly keeps activation and disables edits. |
+| `Plain` | false. True omits the surface, border and rounded corners. |
 
 For task bars, `Start` is inclusive and `Finish` is exclusive: offsets 0 and 1
 make a one-day task. A milestone may use equal start and finish offsets.

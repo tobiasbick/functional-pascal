@@ -15,7 +15,7 @@ typedef struct { const char *title, *detail; int day; float start, finish; int t
  * @param hour_height Logical height of an hour, or zero for the default.
  * @param height_kind Native height extent kind.
  * @param height Height extent value.
- * @param flags Input flags: bit 0 enables input, bit 1 disallows edits.
+ * @param flags Input flags: bit 0 enables input, bit 1 disallows edits, bit 2 omits the surface.
  * @param focus Requested appointment index, or minus one.
  * @param parts Receives one native node index per appointment, or minus one when absent.
  * @return Activated appointment index, or minus one. */

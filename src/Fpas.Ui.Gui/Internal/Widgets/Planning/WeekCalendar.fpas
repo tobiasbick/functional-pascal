@@ -44,7 +44,7 @@ begin
     Settings.HourHeight,
     Height.Kind,
     Height.Value,
-    Enc.Bits(Enabled, 1) + Enc.Bits(Settings.ReadOnly, 2),
+    Enc.Bits(Enabled, 1) + Enc.Bits(Settings.ReadOnly, 2) + Enc.Bits(Settings.Plain, 4),
     P.Focus of TMsg(Frame, Id, Role, Keys, P.Inputs(Keys.Length, Enabled), 0),
     P.Tracker of TMsg(Frame, Id, Role, Keys)
   );

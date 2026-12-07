@@ -3,7 +3,7 @@
 
 int fpas_cui_table_begin(cui_ctx *ui, const char *id, const char *const *titles,
     const int *kinds, const float *widths, const int *alignments, const int *sortable, int count,
-    int height_kind, float height, int striped, int compact, int selectable, int enabled,
+    int height_kind, float height, int striped, int compact, int plain, int selectable, int enabled,
     int *sort, int *descending, int focus_header, int *headers, const char *reveal_row) {
     const cui_id key = cui_make_id(ui, id);
     const int node = ui->node_count;
@@ -19,7 +19,7 @@ int fpas_cui_table_begin(cui_ctx *ui, const char *id, const char *const *titles,
     cui_table_sort order = { *sort, *descending != 0 };
     const cui_table_opts options = {
         .sort = *sort >= -1 ? &order : NULL, .height = fpas_extent(height_kind, height),
-        .striped = striped != 0, .compact = compact != 0, .selectable = selectable != 0
+        .striped = striped != 0, .compact = compact != 0, .selectable = selectable != 0, .plain = plain != 0
     };
     if (enabled && focus_header >= 0 && !cui_is_disabled(ui))
         ui->focus_next_request = cui__hash(&focus_header, sizeof focus_header, key ^ 0x4EADu);

@@ -10,6 +10,8 @@ C function or adding another spelling for an existing operation.
 | Native capability | FPAS entry point |
 | --- | --- |
 | Window, placement, minimum/fixed dimensions, native title and size, `cui_app_desc.custom_title_bar` | [`Gui.Options`, `Gui.Start`/`Run` and `Windows` commands](ui/gui/app-chrome/window.md) |
+| `cui_app_create_with_backdrop`, `cui_app_set_backdrop`, `cui_app_backdrop`, `cui_app_set_backdrop_opacity`, `cui_app_backdrop_opacity` | [`Desktop.Options.Backdrop`, `Windows.SetBackdrop` and `Windows.Info.Backdrop`](ui/gui/app-chrome/window.md#backdrop) |
+| `cui_app_set_custom_title_bar`, `cui_app_custom_title_bar` | [`Windows.SetCustomTitleBar` and `Windows.Info.CustomTitleBar`](ui/gui/app-chrome/title-bar.md) |
 | `cui_dpi_scale`, `cui_window_focused`, `cui_file_drag_active`, `cui_dropped_file_count` | [`Session.InspectWindow()`](ui/gui/app-chrome/window.md#window-observation) reports native DPI, focus, file drag and unclaimed drop state. |
 | Native close decision, `cui_request_redraw`, `cui_request_wakeup` | `OnCloseRequested`, `Closing.Cancel`, `Mvu.Exit`, [`Frames.Redraw`](ui/gui/host.md#invalidation-and-inspection) |
 | System appearance, palette, typography, geometry, elevation and motion | `StartThemed`/`RunThemed`, `Themes.Theme`, `ThemeMetrics.Options` |
@@ -22,6 +24,7 @@ C function or adding another spelling for an existing operation.
 | `cui_focus_id` | `Mvu.Focus` requests keyboard focus for a control by its stable ID; the bridge asks CUI for native focus. |
 | Pane-scoped Tab and Shift+Tab | [`Layout.Flow.Scope`](ui/gui/layout/focus-scopes.md) on graphical rows, columns and layers |
 | `cui_disabled_scope` | [`Elements.DisabledScope`](ui/gui/layout/container-options.md#disabled-subtrees) inherits native input restrictions across an element tree. |
+| `cui_push_click_on_press`, `cui_pop_click_on_press` | [`Elements.ClickOnPressScope`](ui/gui/layout/container-options.md#click-on-press-subtrees) activates the controls of an element tree on the press. |
 | `cui_box`, `cui_box_begin` and `cui_box_end` | [Containers](ui/gui/layout/container-options.md), [layered stacks](ui/gui/layout/stack.md) and [responsive grids](ui/gui/feedback/grid.md) share `Layout.Flow` and `Elements.Size`. |
 | `cui_column`, `cui_row` | [`Elements.Column`](ui/gui/layout/column.md) and [`Elements.Row`](ui/gui/layout/row.md) arrange children. |
 | `cui_gap`, `cui_spacer` | [`Elements.Gap` and `Elements.Spacer`](ui/gui/layout/spacing.md) add fixed or flexible space. |
@@ -70,7 +73,8 @@ retains its semantic palette and cell-based widget subset.
 | `cui_fs_list`, date conversion/today, key names, HTTP names, URL/path helpers and `cui_app_open_url` | Native widget helpers or ordinary CLR services. Existing file, date, shortcut, request and link widgets retain native behavior. No general-purpose duplicate standard library. |
 | `cui_diff_compute`, `cui_diff_words`, query operator names, cron evaluation/description and native regex search | Widgets use CUI's algorithms internally and return typed model data, including the schedule's next run. |
 | Raw image/texture handles, render data, software/OpenGL renderer creation, upload, threads, damage, readback and native window handles | Renderer/backend plumbing. Widgets and custom painting own cached image sources. The host exposes screenshots and renderer selection. |
-| `cui_app_run`, software/backend status and raw screenshots/PNG writing | The existing GUI owner loop, renderer status and `CapturePng` provide these operations. |
+| `cui_set_click_on_press`, `cui_is_click_on_press` | Window-wide state. `Elements.ClickOnPressScope` around the root view covers the same case. |
+| `cui_app_run`, `cui_app_run_with_backdrop`, software/backend status and raw screenshots/PNG writing | The existing GUI owner loop, renderer status and `CapturePng` provide these operations. |
 | `cui_platform_iface.window_frame`/`.window_button`, `cui_title_bar_hit_test` | Backend plumbing for [`TitleBars.TitleBar`](ui/gui/app-chrome/title-bar.md); CUI's Windows backend installs them. |
 
 ## Numeric precision

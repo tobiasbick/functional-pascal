@@ -7,6 +7,14 @@ static cui_color fpas_chart_color(int palette, uint32_t rgba) {
     return (cui_color){0};
 }
 
+/** Converts span palette entries to frame-owned colors, or NULL for the native series colors. */
+static const cui_color *fpas_chart_colors_of(cui_ctx *ui, const int *palettes, const uint32_t *rgba, int count) {
+    if (count <= 0 || !palettes || !rgba) return NULL;
+    cui_color *colors = cui__frame_alloc(ui, sizeof *colors * (size_t)count);
+    for (int i = 0; i < count; ++i) colors[i] = fpas_chart_color(palettes[i], rgba[i]);
+    return colors;
+}
+
 static cui_chart_opts fpas_chart_options_of(cui_ctx *ui, const fpas_chart_options *o) {
     cui_chart_opts result = {
         .width = fpas_extent(o->width_kind, o->width), .height = o->height,

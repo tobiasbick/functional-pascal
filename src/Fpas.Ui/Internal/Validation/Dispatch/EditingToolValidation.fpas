@@ -144,6 +144,7 @@ begin
       LR.CheckExtent(Settings.Width, Profile, Path);
       C.Distance(Settings.Height, Path);
       C.Distance(Settings.RowHeight, Path);
+      C.Palette(Settings.Colors, Path);
       if not Sys.Double.IsFinite(Current.Start) or not Sys.Double.IsFinite(Current.Finish)
         or not Sys.Double.IsFinite(Settings.MinimumRange) or Settings.MinimumRange < 0.0
       then

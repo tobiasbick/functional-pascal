@@ -38,6 +38,7 @@ end unit;
 | `Width` | Fill. |
 | `Height` | Zero fits the rows up to 360 logical units. A negative value fills the available height. |
 | `Enabled` | True. Set to false to suppress input. |
+| `Plain` | False. True omits the surface, border and rounded corners. |
 | `ReportedLines` | Null. To receive changes to the aggregate, pass the last reported line percentage. |
 
 ## Interaction

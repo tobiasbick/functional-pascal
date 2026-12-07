@@ -14,15 +14,16 @@ public sealed partial class CuiWindow
     /// <param name="height">Maximum viewport height, or zero.</param>
     /// <param name="enabled">Whether folding, selection and scrolling accept input.</param>
     /// <param name="maxNodes">Most values before the document shows as too large, or zero for CUI's 4096.</param>
+    /// <param name="plain">Whether to omit the viewer's background, border and rounded corners.</param>
     /// <returns>Whether native CUI parsed the JSON, and the selected value's path and text.</returns>
-    public CuiJsonViewResult JsonView(string id, string json, int depth, float height, bool enabled, int maxNodes = 0)
+    public CuiJsonViewResult JsonView(string id, string json, int depth, float height, bool enabled, int maxNodes = 0, bool plain = false)
     {
         CheckFrame();
         Utf8.Validate(json, nameof(json));
         CheckFeedbackNumber(height, nameof(height));
         ArgumentOutOfRangeException.ThrowIfNegative(depth);
         ArgumentOutOfRangeException.ThrowIfNegative(maxNodes);
-        bool valid = NativeMethods.JsonView(context, Stable(id), json, depth, height, maxNodes, enabled ? 1 : 0,
+        bool valid = NativeMethods.JsonView(context, Stable(id), json, depth, height, maxNodes, enabled ? 1 : 0, plain ? 1 : 0,
             out nint path, out nint value, out int changed) != 0;
         return new(valid, Marshal.PtrToStringUTF8(path), Marshal.PtrToStringUTF8(value), changed != 0);
     }

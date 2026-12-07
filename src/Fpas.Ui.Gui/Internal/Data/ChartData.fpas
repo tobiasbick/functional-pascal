@@ -30,6 +30,21 @@ begin
   end case;
 end function;
 
+// Converts a span palette without resolving theme tokens early.
+// ## Parameters
+// - `Values`: Shared colors in palette order.
+// ## Returns
+// Native palette selectors or packed RGBA.
+public function Colors(Values: array of C.Color): array of CuiCharts.CuiChartColor;
+begin
+  const Result: Lists.List of CuiCharts.CuiChartColor := new Lists.List of CuiCharts.CuiChartColor();
+  for Item: C.Color in Values do
+    Result.Add(Color(Item));
+  end for;
+
+  return Result.ToArray();
+end function;
+
 // Converts safe value formatting.
 // ## Parameters
 // - `Value`: Optional shared format.

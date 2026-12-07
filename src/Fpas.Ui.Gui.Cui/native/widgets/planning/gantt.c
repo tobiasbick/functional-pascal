@@ -28,7 +28,7 @@ int fpas_cui_gantt(cui_ctx *ui, const char *id, int origin, int days, fpas_gantt
             t->progress, t->tone, t->dependency, t->milestone != 0, t->state };
     }
     const cui_gantt_opts options = { .today = today, .day_width = day_width, .row_height = row_height,
-        .read_only = (flags & 2) != 0 || !enabled };
+        .read_only = (flags & 2) != 0 || !enabled, .plain = (flags & 4) != 0 };
     /* CUI-079 (docs/future/cui-upstream-bugs.md#cui-079): native height
        does not take effect. Scroll the native labels and bars together. */
     if (height_kind != 0) {

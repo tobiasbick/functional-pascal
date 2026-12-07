@@ -7,7 +7,7 @@ static void fpas_paint_passive_trace(cui_ctx *ui, cui_node *node, void *data) {
     ui->hit_count = hits;
 }
 
-void fpas_cui_trace_viewer(cui_ctx *ui, const char *id, const cui_trace_track * tracks, int tracks_count, const cui_trace_span * spans, int spans_count, const cui_trace_marker * markers, int markers_count, double start, double stop, float scroll, double mark_start, double mark_end, int selection, float height, float row_height, int width_kind, float width, int flags, fpas_dev_result * out, const cui_trace_link *links, int link_count, int *hovered_link) {
+void fpas_cui_trace_viewer(cui_ctx *ui, const char *id, const cui_trace_track * tracks, int tracks_count, const cui_trace_span * spans, int spans_count, const cui_trace_marker * markers, int markers_count, double start, double stop, float scroll, double mark_start, double mark_end, int selection, float height, float row_height, int width_kind, float width, int flags, fpas_dev_result * out, const cui_trace_link *links, int link_count, int *hovered_link, const int *palettes, const uint32_t *rgba, int color_count) {
     const int root = ui->node_count;
     const cui_id key = cui_make_id(ui, id), wheel = key ^ 0x7A1Du, state_key = key ^ 0x7A1Eu;
     const bool enabled = fpas_ai_enabled(ui, flags, key);
@@ -26,7 +26,8 @@ void fpas_cui_trace_viewer(cui_ctx *ui, const char *id, const cui_trace_track * 
     *out = fpas_dev_empty();
     cui_trace_view view = { start, stop, scroll, mark_start, mark_end };
     const cui_trace_opts o = { .width = fpas_extent(width_kind, width), .height = height, .row_height = row_height, .markers = markers, .marker_count = markers_count,
-        .links = links, .link_count = link_count };
+        .links = links, .link_count = link_count,
+        .colors = fpas_chart_colors_of(ui, palettes, rgba, color_count), .color_count = color_count };
     cui_push_disabled(ui, !enabled);
     cui_trace_track *copy = cui__frame_alloc(ui, sizeof *copy * (size_t)CUI_MAX(1, tracks_count));
     if (tracks_count > 0) memcpy(copy, tracks, sizeof *copy * (size_t)tracks_count);

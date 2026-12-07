@@ -16,7 +16,7 @@ typedef struct { const char *name, *owner; int start, finish; float progress; in
  * @param row_height Logical height of a row, or zero for the default.
  * @param height_kind Native height extent kind.
  * @param height Height extent value.
- * @param flags Input flags: bit 0 enables input, bit 1 disallows edits.
+ * @param flags Input flags: bit 0 enables input, bit 1 disallows edits, bit 2 omits the surface.
  * @param focus Requested task index, or minus one.
  * @param parts Receives one native node index per task, or minus one when absent.
  * @return Activated task index, or minus one. */

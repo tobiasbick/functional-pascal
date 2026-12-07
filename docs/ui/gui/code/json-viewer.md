@@ -35,6 +35,7 @@ end unit;
 | `MaxHeight` | Zero leaves the height to the enclosing layout. A positive value caps the viewport in logical units. |
 | `MaxNodes` | Zero uses CUI's limit of 4,096 values. A larger document, or one nested deeper than 64 levels, shows as invalid. A higher limit costs parsing time every frame. |
 | `OnSelect` | Null. Maps the `Selection` a click makes to a message. |
+| `Plain` | False. True omits the surface, border and rounded corners. |
 
 ## Interaction
 

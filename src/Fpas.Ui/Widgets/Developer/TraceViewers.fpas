@@ -4,6 +4,7 @@ unit Fpas.Ui.Widgets.Developer.TraceViewers;
 
 uses Fpas.Ui.Elements as E;
 uses Fpas.Ui.Layout as L;
+uses Fpas.Ui.Widgets.Charts.Charts as Charts;
 
 // Data for the native TraceViewer widget.
 public type Track = record
@@ -107,6 +108,10 @@ public type Options = record
   public Links: array of Link := [];
   // Model-owned previous hover. Null disables hover-only proposals.
   public Hovered: Hover? := null;
+  // Span colors. A span uses the entry at its color key modulo the count, in one of three shades
+  // that the key divided by the count selects. A zero key hashes the name. An empty array uses
+  // the six series colors. Automatic entries are rejected.
+  public Colors: array of Charts.Color := [];
 end record;
 
 // Builds the native TraceViewer widget.

@@ -47,7 +47,7 @@ static void trace(bool adapter) {
             int hovered_link = -1;
             fpas_cui_trace_viewer(ui, "trace", &track, 1, spans, 2, NULL, 0,
                 view.start, view.end, view.scroll, view.mark_start, view.mark_end,
-                -1, 180, 0, 1, 0, 1, &result, NULL, 0, &hovered_link);
+                -1, 180, 0, 1, 0, 1, &result, NULL, 0, &hovered_link, NULL, NULL, 0);
         } else {
             int selected = -1;
             const cui_trace_result native = cui_trace_view(ui, "trace", &track, 1, spans, 2,
@@ -95,7 +95,7 @@ static void trace_disables_pending_input(void) {
         int hovered_link = -1;
         const int flags = frame == 0 ? 3 : frame == 2 || frame == 4 ? 0 : 1;
         fpas_cui_trace_viewer(ui, "trace", &track, 1, &span, 1, NULL, 0, .2, .8,
-            0, mark_start, mark_end, -1, 180, 0, 1, 0, flags, &result, NULL, 0, &hovered_link);
+            0, mark_start, mark_end, -1, 180, 0, 1, 0, flags, &result, NULL, 0, &hovered_link, NULL, NULL, 0);
         cui_end_frame(ui);
         if (frame == 0) check(cui_focused_id(ui) == cui_make_id(ui, "trace"), "Trace must accept requested focus.");
         if (frame > 1)

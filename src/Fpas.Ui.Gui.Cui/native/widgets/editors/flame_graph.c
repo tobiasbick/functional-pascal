@@ -9,7 +9,8 @@ CUI_API cui_rect fpas_cui_flame_span_rect(cui_ctx *ui, const char *id, double st
     return cui_flame_span_rect(ui, key, &span);
 }
 
-int fpas_cui_flame_graph(cui_ctx *ui, const char *id, const cui_flame_span *spans, int count, fpas_flame_view *view, double minimum, float height, float row_height, int width_kind, float width, int flags) {
+int fpas_cui_flame_graph(cui_ctx *ui, const char *id, const cui_flame_span *spans, int count, fpas_flame_view *view, double minimum, float height, float row_height, int width_kind, float width, int flags,
+    const int *palettes, const uint32_t *rgba, int color_count) {
     const int root = ui->node_count;
     const cui_id key = cui_make_id(ui, id);
     const cui_id pointer = key ^ 0xF1A3E4u;
@@ -17,7 +18,8 @@ int fpas_cui_flame_graph(cui_ctx *ui, const char *id, const cui_flame_span *span
     const bool enabled = (flags & 1) && !cui_is_disabled(ui);
     if (enabled && (flags & 2)) ui->focus_next_request = key;
     const cui_flame_opts options = { .width = fpas_extent(width_kind, width), .height = height,
-        .row_height = row_height, .min_range = minimum };
+        .row_height = row_height, .min_range = minimum,
+        .colors = fpas_chart_colors_of(ui, palettes, rgba, color_count), .color_count = color_count };
     cui_flame_view range = {view->start, view->end, view->scroll};
     cui_push_disabled(ui, !enabled);
     const cui_flame_result result = cui_flame_graph_ex(ui, id, spans, count, &range, &view->selected, &options);

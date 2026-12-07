@@ -5,7 +5,9 @@ namespace Fpas.Ui.Gui.Cui;
 
 public sealed partial class CuiWindow
 {
+    private const int ClickOnPressCapacity = 32;
     private int disabledScopeDepth;
+    private int clickOnPressDepth;
 
     /// <summary>Draws a subtree inside an inherited native input scope.</summary>
     /// <param name="disabled">True to disable the subtree. False inherits the enclosing state.</param>
@@ -21,6 +23,27 @@ public sealed partial class CuiWindow
         {
             if (disabled) NativeMethods.DisabledScope(context, 0);
             disabledScopeDepth--;
+        }
+    }
+
+    /// <summary>Draws a subtree whose controls activate on pointer press or on release.</summary>
+    /// <param name="onPress">True activates on press. False restores activation on release.</param>
+    /// <param name="draw">Synchronous drawing callback for the current frame.</param>
+    public void ClickOnPressScope(bool onPress, Action draw)
+    {
+        CheckFrame();
+        ArgumentNullException.ThrowIfNull(draw);
+        // CUI-180 (docs/future/cui-upstream-bugs.md#cui-180): CUI ignores a push past its
+        // capacity but still pops, so a full stack would end an enclosing scope early.
+        if (clickOnPressDepth == ClickOnPressCapacity)
+            throw new InvalidOperationException("CUI's click-on-press stack is full.");
+        clickOnPressDepth++;
+        NativeMethods.PushClickOnPress(context, onPress ? (byte)1 : (byte)0);
+        try { draw(); }
+        finally
+        {
+            NativeMethods.PopClickOnPress(context);
+            clickOnPressDepth--;
         }
     }
 

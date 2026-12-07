@@ -38,6 +38,14 @@ end unit;
 | `View.Start / Finish / Scroll / Selected` | 0 / 0 / 0 / minus one. A nonpositive visible range fits all spans. |
 | `Width / Height / RowHeight` | Fill / 0 / 0. Zero uses the natural graph height or native row height. |
 | `MinimumRange` | 0. Use a positive time in seconds to set the smallest zoomed range. |
+| `Colors` | Empty. Uses the six series colors. See [Span colors](#span-colors). |
+
+## Span colors
+
+Set `Options.Colors` to an array of `Charts.Color.Theme` or `Charts.Color.Rgba`
+values. A span uses the entry at its color key modulo the number of entries.
+The key divided by the number of entries selects one of three shades. A zero
+key hashes the span name. The host rejects `Charts.Color.Automatic` entries.
 
 ## Interaction
 
@@ -82,3 +90,5 @@ between frames.
 - `src/Fpas.Ui.Gui.Cui/native/widgets/editors/`
   - [flame_graph.c](../../../../src/Fpas.Ui.Gui.Cui/native/widgets/editors/flame_graph.c)
   - [flame_graph.h](../../../../src/Fpas.Ui.Gui.Cui/native/widgets/editors/flame_graph.h)
+- `tests/Fpas.Ui.Gui.Cui.Tests/Display/`
+  - [CuiSpanPaletteTests.cs](../../../../tests/Fpas.Ui.Gui.Cui.Tests/Display/CuiSpanPaletteTests.cs)

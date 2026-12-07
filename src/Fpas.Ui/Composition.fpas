@@ -1650,6 +1650,13 @@ begin
       Transform of (TChild, TParent)(FChild, Messages, Scope),
       FDisabled
     );
+    when E.Element.ClickOnPressScope(
+      const FChild: E.Element of TChild,
+      const FOnPress: bool
+    ): (E.Element of TParent).ClickOnPressScope(
+      Transform of (TChild, TParent)(FChild, Messages, Scope),
+      FOnPress
+    );
     when E.Element.Styled(
       const FChild: E.Element of TChild,
       const FRole: S.Role

@@ -25,7 +25,7 @@ int fpas_cui_week_calendar(cui_ctx *ui, const char *id, int week, fpas_week_even
         native[i] = (cui_cal_event){ e->title, e->detail, e->day, e->start, e->finish, e->tone };
     }
     const cui_week_opts options = { .start_hour = start, .end_hour = finish, .hour_height = hour_height,
-        .height = fpas_extent(height_kind, height), .read_only = (flags & 2) != 0 || !enabled };
+        .height = fpas_extent(height_kind, height), .read_only = (flags & 2) != 0 || !enabled, .plain = (flags & 4) != 0 };
     /* CUI-078: CUI indexes weekday captions from Monday while the shown dates start at week.
        See docs/future/cui-upstream-bugs.md#cui-078. */
     const int weekday = week % 7;

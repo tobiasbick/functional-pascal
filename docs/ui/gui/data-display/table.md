@@ -48,6 +48,7 @@ end unit;
 | `Height` | Content fits all rows. Fill, Fixed, or Percent set a scroll viewport with a fixed header. |
 | `Striped` | false. Enable to tint alternate rows. |
 | `Compact` | false. Enable to reduce the minimum row height from 44 to 36 logical units. |
+| `Plain` | false. Enable to omit the surface, border and rounded corners, for a table inside a card. Requires the graphical profile. |
 | `Enabled` | true. Set to false to suppress header and row input. |
 
 ## Column layout

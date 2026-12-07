@@ -35,6 +35,7 @@ type Message = variant
   Bounds(Value: Cui.CuiRectangle);
   Info(Value: Windows.Info);
   Press;
+  Early;
   Noop;
 end variant;
 
@@ -105,6 +106,8 @@ public procedure Verify(Renderer: Cui.CuiRenderer);
         InfoRead := Info.DpiScale > 0.0F and Info.DroppedFileCount = 0;
       when Message.Press:
         Presses := Presses + 1;
+      when Message.Early:
+        EarlyPresses := EarlyPresses + 1;
       else
     end case;
 
@@ -122,6 +125,7 @@ public procedure Verify(Renderer: Cui.CuiRenderer);
     return E.Column of Message(
       Blocked,
       Buttons.Button of Message('enabled', 'Enabled', Message.Press),
+      E.ClickOnPressScope of Message(Buttons.Button of Message('early', 'Early', Message.Early)),
       Diffs.DiffView of Message(
         'diff', 'old', 'new', -1, function(Change: Diffs.Event): Message => Message.Noop,
         new Diffs.Options(Height := 120.0F)
@@ -170,6 +174,7 @@ begin
   var InfoRead: bool := false;
   var Animated: bool := false;
   var Presses: int := 0;
+  var EarlyPresses: int := 0;
   var ButtonState: int := -1;
   var PointerX: float := 0.0F;
   var PointerY: float := 0.0F;
@@ -202,6 +207,16 @@ begin
   A.Check(Presses = 0, 'Disabled control handled a click.');
   Click(Session, 'enabled');
   A.Check(Presses = 1, 'The sibling lost pointer input.');
+  const Early: Cui.CuiRectangle := Control(Session, 'early').Bounds;
+  PointerX := Early.X + Early.Width / 2.0F;
+  PointerY := Early.Y + Early.Height / 2.0F;
+  ButtonState := 1;
+  A.Check(Session.Step() and Session.Step(), 'The session failed while the pointer was held.');
+  A.Check(EarlyPresses = 1, 'The click-on-press scope did not activate on the press.');
+  ButtonState := 0;
+  A.Check(Session.Step() and Session.Step(), 'The session failed after the release.');
+  ButtonState := -1;
+  A.Check(EarlyPresses = 1 and Presses = 1, 'The release activated a button again.');
   A.Check(Animated, 'Canvas animation calls did not reach CUI.');
 end procedure;
 

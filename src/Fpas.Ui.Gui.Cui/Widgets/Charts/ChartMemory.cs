@@ -20,6 +20,10 @@ internal sealed unsafe partial class ChartMemory : IDisposable
         return pointer;
     }
 
+    internal int* Palettes(CuiChartColor[] colors) => Copy<int>(Array.ConvertAll(colors, color => color.Palette));
+
+    internal uint* Rgba(CuiChartColor[] colors) => Copy<uint>(Array.ConvertAll(colors, color => color.Rgba));
+
     internal byte* Text(string? value)
     {
         if (value is null) return null;

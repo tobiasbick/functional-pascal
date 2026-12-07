@@ -733,6 +733,8 @@ public type Element of TMsg = variant
   Sized(Child: Element of TMsg; Settings: L.Flex);
   // Inherit or disable native input for a graphical subtree.
   DisabledScope(Child: Element of TMsg; Disabled: bool);
+  // Activate a graphical subtree's controls on pointer press or on release.
+  ClickOnPressScope(Child: Element of TMsg; OnPress: bool);
   // Apply the host theme's semantic role to one child.
   Styled(Child: Element of TMsg; Role: S.Role);
   // Frame one child with an optional title.
@@ -981,6 +983,23 @@ public function DisabledScope of TMsg(
 ): Element of TMsg;
 begin
   return (Element of TMsg).DisabledScope(Child, Disabled);
+end function;
+
+// Draws a graphical subtree whose controls activate on pointer press instead of release.
+// Controls that drag, such as sliders, swipe rows and canvases, still activate on release.
+// ## Type parameters
+// - `TMsg`: Application message type.
+// ## Parameters
+// - `Child`: Subtree to draw.
+// - `OnPress`: True activates on press. False restores activation on release inside an enclosing scope.
+// ## Returns
+// The graphical subtree with its activation scope.
+public function ClickOnPressScope of TMsg(
+  Child: Element of TMsg;
+  OnPress: bool := true
+): Element of TMsg;
+begin
+  return (Element of TMsg).ClickOnPressScope(Child, OnPress);
 end function;
 
 // Applies a semantic style role.

@@ -12,8 +12,11 @@ uses Fpas.Ui.Layout as L;
 uses Fpas.Ui.Styles as Styles;
 uses Fpas.Ui.Validation as V;
 uses Fpas.Ui.Widgets.Actions.Buttons as Buttons;
+uses Fpas.Ui.Widgets.Charts.Charts as Charts;
+uses Fpas.Ui.Widgets.Collections.Tables as Tables;
 uses Fpas.Ui.Widgets.Containers.Grids as Grids;
 uses Fpas.Ui.Widgets.Containers.Stacks as Stacks;
+uses Fpas.Ui.Widgets.Editors.FlameGraphs as FlameGraphs;
 uses Fpas.Ui.Widgets.Theming.ThemeSwitchers as Switchers;
 uses Fpas.Ui.Widgets.Theming.Themes as Themes;
 
@@ -66,7 +69,30 @@ begin
       Profile,
       'Graphical'
     );
+    Reject(E.ClickOnPressScope of int(E.Text of int('test')), Profile, 'Graphical');
+    Reject(
+      Tables.Table of int(
+        'table',
+        [new Tables.Column('Name')],
+        [],
+        null,
+        null,
+        null,
+        new Tables.Options(Plain := true)
+      ),
+      Profile,
+      'Graphical'
+    );
   end for;
+
+  Reject(
+    FlameGraphs.FlameGraph of int(
+      'flame', [], new FlameGraphs.View(), function(Event: FlameGraphs.Event): int => 0,
+      new FlameGraphs.Options(Colors := [Charts.Color.Automatic])
+    ),
+    V.Target.Graphical,
+    'span palette'
+  );
 
   Reject(E.Gap of int(L.Measure.Logical(-1)), V.Target.Graphical, 'nonnegative');
   Reject(E.Gap of int(L.Measure.Cells(1)), V.Target.Graphical, 'terminal');

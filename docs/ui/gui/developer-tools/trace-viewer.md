@@ -50,6 +50,7 @@ end unit;
 | `View.MarkStart / MarkEnd` | Pass the measured interval in seconds. An end at or before the start clears the interval. |
 | `Width / Height / RowHeight / Enabled` | Fill / automatic up to 320 / 20 / true. Zero height or row height uses the native default. |
 | `Links / Hovered` | Empty / null. Links connect indices in the sorted span array. Supply the previous Hovered value to enable hover-only proposals. |
+| `Colors` | Empty. Uses the six series colors. Entries map to color keys as in the [flame graph](../editing-tools/flame-graph.md#span-colors). |
 
 ## Interaction
 

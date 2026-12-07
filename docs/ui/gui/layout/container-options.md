@@ -61,6 +61,15 @@ A false flag inherits the enclosing state, so it cannot enable a control
 inside a disabled scope. Adjacent elements keep their own input state.
 The scope also applies to children created by cached subviews and mapped views.
 
+## Click-on-press subtrees
+
+Wrap a graphical element with `Elements.ClickOnPressScope of TMsg(Child, OnPress)`
+to activate its controls when the pointer button goes down. The default is
+true. Controls outside the scope activate when the button comes up. A false
+flag restores release activation inside an enclosing scope. Controls that
+drag keep release activation. The keyboard is not affected. CUI keeps 32
+nested scopes, and the host rejects a deeper scope.
+
 ## See also
 
 - [CUI API coverage](../../../cui-api-coverage.md#application-capabilities)
@@ -78,3 +87,4 @@ The scope also applies to children created by cached subviews and mapped views.
 - [GUI layout values and paint](../../../../src/Fpas.Ui.Gui/Internal/Layout/Sizing.fpas)
 - [Container validation](../../../../src/Fpas.Ui/Internal/Validation/Core/ContainerRules.fpas)
 - [Container presentation](../../../../src/Fpas.Ui.Gui/Internal/Presentation/Presentation.fpas)
+- [CuiClickOnPressTests.cs](../../../../tests/Fpas.Ui.Gui.Cui.Tests/Actions/CuiClickOnPressTests.cs)

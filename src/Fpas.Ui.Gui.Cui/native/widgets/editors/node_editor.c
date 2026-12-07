@@ -6,7 +6,8 @@ int fpas_cui_node_editor_begin(cui_ctx *ui, const char *id, cui_node_view view,
     cui_node_view *current = cui__frame_alloc(ui, sizeof *current);
     *current = view;
     const cui_node_editor_opts options = { .width = fpas_extent(width_kind, width), .height = fpas_extent(height_kind, height),
-        .min_zoom = minimum, .max_zoom = maximum, .no_grid = (flags & 2) != 0, .minimap = (flags & 4) != 0 };
+        .min_zoom = minimum, .max_zoom = maximum, .no_grid = (flags & 2) != 0, .minimap = (flags & 4) != 0,
+        .plain = (flags & 8) != 0 };
     cui_push_disabled(ui, !(flags & 1));
     /* CUI-100: apply movement queued with the pan release before CUI ends the gesture. */
     if (!cui_is_disabled(ui) && !cui__ne_cur(ui) && !ui->mdown[CUI_MOUSE_MIDDLE] && !ui->mdown[CUI_MOUSE_LEFT]) {

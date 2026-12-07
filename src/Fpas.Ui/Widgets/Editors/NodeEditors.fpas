@@ -86,6 +86,8 @@ public type Options = record
   public HideGrid: bool := false;
   // Shows the native minimap.
   public Minimap: bool := false;
+  // Omits the native background and border.
+  public Plain: bool := false;
   // Whether the editor accepts input.
   public Enabled: bool := true;
   // Last reported status. Supply an empty status to start observing changes.

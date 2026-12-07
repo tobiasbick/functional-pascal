@@ -2121,6 +2121,13 @@ public procedure Draw of TMsg(State: C.State of TMsg);
         end if;
 
         return;
+      when E.Element.ClickOnPressScope(const Child: E.Element of TMsg, const OnPress: bool):
+        Current.Window.ClickOnPressScope(
+          OnPress, procedure() begin
+            Visit(Child, Current, Horizontal, Align);
+          end procedure
+        );
+        return;
       when E.Element.Styled(const Child: E.Element of TMsg, const Role: S.Role):
         Visit(Child, Current, Horizontal, Align);
         Current.Window.StyleLast(cast Role as int);

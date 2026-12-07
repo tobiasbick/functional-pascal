@@ -53,6 +53,7 @@ end unit;
 | `HourHeight` | Zero selects 52 logical units per hour. |
 | `Height` | `Content` selects a 460-unit time grid. |
 | `ReadOnly` | False. True keeps activation and scrolling and disables edits. |
+| `Plain` | False. True omits the surface, border and rounded corners. |
 | `Enabled` | True. False disables calendar input. |
 
 ## Interaction

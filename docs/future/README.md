@@ -6,7 +6,7 @@ Open gaps, proposals and deferred work. Implemented behavior belongs in the
 | Topic | Document |
 | --- | --- |
 | Language scope and deferred extensions | [Language gaps](language-gaps.md) |
-| Deferred .NET 11 upgrade and native debugger blocker | [.NET 11 debugger gap](dotnet11-debugger-gap.md) |
+| Deferred .NET 11 upgrade, native debugger and analysis blockers | [.NET 11 debugger gap](dotnet11-debugger-gap.md) |
 | Linux child adoption and process supervision | [Linux process ownership isolation](linux-process-ownership.md) |
 | Agent tooling, authoring proposals and deferred debugging wishes | [Agent wishes](agent-wishes.md) |
 | CUI drag and drop and open gallery pixel comparisons | [CUI gaps](cui-gaps.md) |

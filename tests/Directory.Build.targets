@@ -2,6 +2,7 @@
 <Project>
   <ItemGroup Condition="'$(IsTestProject)' == 'true' and '$(MSBuildProjectExtension)' == '.csproj'">
     <Compile Include="$(MSBuildThisFileDirectory)TestSupport/*.cs" Link="TestSupport/%(Filename)%(Extension)" />
+    <AssemblyMetadata Include="FpasGlobalJson" Value="$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../global.json'))" />
   </ItemGroup>
   <Target Name="RecordFpasTestReferences" BeforeTargets="GetAssemblyAttributes" DependsOnTargets="ResolveReferences" Condition="'$(IsTestProject)' == 'true' and '$(MSBuildProjectExtension)' == '.csproj'">
     <ItemGroup>

@@ -32,6 +32,18 @@ dereference that channel through `SendBlock()`. This is the suspected race;
 matching Microsoft native symbols are unavailable under the current cloud
 network policy, so the exact symbolic stack remains unverified.
 
+## Source-snapshot analysis with the .NET 11 SDK
+
+With SDK 11.0.101, the language server finds no checked regions in a project.
+Passive evaluation rejects `BuildDependsOn` in the SDK's own
+`Microsoft.Common.CurrentVersion.targets` as a custom target dependency, so
+hover, completion and diagnostics stay empty. CLI commands that restore and
+build dependencies are not affected. A manual `dotnet msbuild -preprocess` of
+the same project with the server's resolver lists every SDK import under one
+SDK root, so the cause of the rejection is not verified. Test projects are in
+a temp folder that holds a copy of the repository's `global.json`, so the tests
+stay on the .NET 10 SDK.
+
 ## Required resolution
 
 - Resolve the native transport crash through a supported runtime update or
@@ -40,6 +52,8 @@ network policy, so the exact symbolic stack remains unverified.
 - Repeat the ownership case, full debugger/async tests and failure-capture CLI
   tests against the resolution, including parallel execution and natural exit.
 - Treat .NET 11 migration validation as incomplete while this case crashes.
+- Make passive evaluation accept the .NET 11 SDK targets, and run the language
+  server and lint tests on the .NET 11 SDK.
 
 Source references:
 

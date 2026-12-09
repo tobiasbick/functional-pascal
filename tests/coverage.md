@@ -12,7 +12,14 @@ helpers and records the reference-assembly directory from the resolved
 `System.Runtime` reference. `TestEnvironment` reads that metadata so direct
 compiler probes use the same framework as the test build.
 
-`TemporaryDirectory` gives each test an isolated scratch directory.
+`TemporaryDirectory` gives each test an isolated scratch directory. By default,
+the directories are in a shared `fpas tests` folder in the system temp
+directory. That folder holds a copy of the repository's `global.json`, so
+`dotnet` in a test project uses the .NET 10 SDK and not the newest installed
+SDK. FPAS does not support the .NET 11 SDK yet; see the
+[.NET 11 gap](../docs/future/dotnet11-debugger-gap.md). A test that writes its
+own `global.json` overrides the shared copy.
+
 `ProcessRunner` captures the streams and exit status of bounded subprocess
 tests. `AssemblyInspection` and `FileHash` let tests examine emitted metadata
 and compare output bytes independently of the command's report.

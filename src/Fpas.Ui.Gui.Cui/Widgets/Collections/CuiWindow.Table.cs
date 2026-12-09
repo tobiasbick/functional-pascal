@@ -81,6 +81,23 @@ public sealed partial class CuiWindow
         return clicked != 0;
     }
 
+    /// <summary>Opens a group header row whose cells follow, and reports its proposed open state.</summary>
+    /// <param name="id">Stable row identity.</param>
+    /// <param name="open">Whether the group's rows show.</param>
+    /// <param name="enabled">Whether the header accepts input.</param>
+    /// <param name="focus">Whether to request keyboard focus.</param>
+    /// <param name="track">Whether to expose row geometry and focus for inspection.</param>
+    /// <returns>The open state after this frame's input. It differs from <paramref name="open"/> on a fold.</returns>
+    public bool BeginTableGroupRow(string id, bool open, bool enabled, bool focus, bool track)
+    {
+        RequireLayout(Layout.Table);
+        int proposed = NativeMethods.TableGroupRow(context, Stable(id), open ? 1 : 0,
+            enabled ? 1 : 0, focus ? 1 : 0, out int node);
+        layouts.Add(new(Layout.TableRow));
+        if (track) trackedNodes.Add(id, node);
+        return proposed != 0;
+    }
+
     /// <summary>Opens a cell for composed children or draws native plain text in it.</summary>
     /// <param name="text">Literal cell text, or null to draw children.</param>
     public void TableCell(string? text)
@@ -90,7 +107,7 @@ public sealed partial class CuiWindow
         NativeMethods.TableCell(context, text);
     }
 
-    /// <summary>Ends the row identity scope.</summary>
+    /// <summary>Ends the identity scope of a data row or a group header row.</summary>
     public void EndTableRow()
     {
         RequireLayout(Layout.TableRow);

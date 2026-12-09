@@ -69,16 +69,6 @@ The [FPAS theme toggle](../ui/gui/actions/theme-toggle.md) keeps one stable ID
 for both appearances. [Canvas controls](../ui/gui/canvas-and-bars/canvas-controls.md)
 also keep their toggle IDs when the glyph or tooltip changes.
 
-<a id="cui-032"></a>
-
-## CUI-032 — A scope at the ID stack limit can close its parent
-
-At CUI revision `6864776`, a push at the ID stack limit leaves the stack
-unchanged. A matching pop can then remove the caller's active scope.
-
-The [FPAS swipe adapter](../ui/gui/actions/swipe-actions.md) checks the remaining
-capacity before opening its native scopes.
-
 <a id="cui-033"></a>
 
 ## CUI-033 — The split chevron can reopen its menu on the same click
@@ -1464,26 +1454,13 @@ keeps the non-finite reproduction without rasterizing it.
 
 ## CUI-179 — The CUI tests do not compile with MSVC
 
-At CUI revision `094e16c`, MSVC rejects `tests/test_main.c` with error C2099
-at line 3332. Commit `8683d3e` added a static `cui_table_column` array that
+At CUI revision `5f1f2f0`, MSVC rejects `tests/test_main.c` with error C2099
+at line 3405. Commit `8683d3e` added a static `cui_table_column` array that
 sets a width with `CUI_PX(80)`. In C, `CUI_PX` expands to a compound literal.
 MSVC does not accept a compound literal in a static initializer. GCC and Clang
 accept it. The upstream CI jobs for MSVC with and without text shaping fail on
-`094e16c`.
+`5f1f2f0`.
 
 The CUI library compiles with MSVC. FPAS builds only the amalgamated library,
 so the FPAS binding needs no workaround. Run the CUI tests under WSL with GCC or
 Clang until upstream fixes the test file.
-
-<a id="cui-180"></a>
-
-## CUI-180 — A full click-on-press stack can end its enclosing scope
-
-At CUI revision `094e16c`, `cui_push_click_on_press` ignores a push when its
-32 entries are full, but `cui_pop_click_on_press` still pops. Balanced scopes
-past the limit therefore remove an enclosing entry. With one outer scope that
-activates on press and 32 nested scopes, the outer scope activates on release
-after the nested scopes end.
-
-`CuiWindow.ClickOnPressScope` rejects a scope when 32 scopes are open, so FPAS
-never pushes past the limit.

@@ -38,24 +38,21 @@ int fpas_cui_table_begin(cui_ctx *ui, const char *id, const char *const *titles,
     return node;
 }
 
-int fpas_cui_table_row(cui_ctx *ui, const char *id, int selected, int enabled, int focus, int *node) {
-    struct cui_table_build *table = ui->building.table;
-    const int index = table->row_index;
-    const cui_id seed = table->id ^ 0x20Bu;
-    const cui_id position = cui__hash(&index, sizeof index, seed), key = cui__hash_str(id, seed);
-    if (table->selectable && enabled && focus && !cui_is_disabled(ui)) ui->focus_next_request = key;
-
-    /* CUI processes rows by position. Keep focus and pointer capture keyed to the model row. */
-    const int first_focus = ui->focus_count;
+/* CUI processes rows by position. Keep focus and pointer capture keyed to the model row. */
+static void table_to_position(cui_ctx *ui, cui_id key, cui_id position, bool focusable) {
     if (ui->focus_next_request == key) ui->focus_next_request = position;
-    if (ui->focus == key) ui->focus = table->selectable ? position : 0;
+    if (ui->focus == key) ui->focus = focusable ? position : 0;
     if (ui->hot == key) ui->hot = position;
     if (ui->active == key) ui->active = position;
-    cui_push_disabled(ui, !enabled);
-    const bool clicked = cui_table_row(ui, selected != 0);
-    cui_pop_disabled(ui);
-    *node = cui__current(ui);
-    if (ui->nodes[*node].id == position) ui->nodes[*node].id = key;
+}
+
+/* Returns the row node: CUI builds it from first_node on and may already have opened a cell in it. */
+static int table_to_key(cui_ctx *ui, cui_id key, cui_id position, int first_node, int first_focus,
+    const char *id) {
+    int node = cui__current(ui);
+    for (int candidate = first_node; candidate < ui->node_count; ++candidate)
+        if (ui->nodes[candidate].id == position) { node = candidate; break; }
+    if (ui->nodes[node].id == position) ui->nodes[node].id = key;
     for (int part = first_focus; part < ui->focus_count; ++part)
         if (ui->focus_order[part].id == position) ui->focus_order[part].id = key;
     if (ui->focus_next_request == position) ui->focus_next_request = key;
@@ -64,7 +61,36 @@ int fpas_cui_table_row(cui_ctx *ui, const char *id, int selected, int enabled, i
     if (ui->active == position) ui->active = key;
     if (ui->last_id == position) ui->last_id = key;
     cui_push_id(ui, id);
+    return node;
+}
+
+int fpas_cui_table_row(cui_ctx *ui, const char *id, int selected, int enabled, int focus, int *node) {
+    struct cui_table_build *table = ui->building.table;
+    const int index = table->row_index;
+    const cui_id seed = table->id ^ 0x20Bu;
+    const cui_id position = cui__hash(&index, sizeof index, seed), key = cui__hash_str(id, seed);
+    if (table->selectable && enabled && focus && !cui_is_disabled(ui)) ui->focus_next_request = key;
+    const int first_node = ui->node_count, first_focus = ui->focus_count;
+    table_to_position(ui, key, position, table->selectable);
+    cui_push_disabled(ui, !enabled);
+    const bool clicked = cui_table_row(ui, selected != 0);
+    cui_pop_disabled(ui);
+    *node = table_to_key(ui, key, position, first_node, first_focus, id);
     return clicked;
+}
+
+int fpas_cui_table_group_row(cui_ctx *ui, const char *id, int open, int enabled, int focus, int *node) {
+    struct cui_table_build *table = ui->building.table;
+    const int index = table->group_index;
+    const cui_id seed = table->id ^ 0x6A0Bu;
+    const cui_id position = cui__hash(&index, sizeof index, seed), key = cui__hash_str(id, seed);
+    if (enabled && focus && !cui_is_disabled(ui)) ui->focus_next_request = key;
+    const int first_node = ui->node_count, first_focus = ui->focus_count;
+    table_to_position(ui, key, position, true);
+    bool proposed = open != 0;
+    cui_table_group_row(ui, &proposed, .disabled = !enabled);
+    *node = table_to_key(ui, key, position, first_node, first_focus, id);
+    return proposed ? 1 : 0;
 }
 
 void fpas_cui_table_row_end(cui_ctx *ui) { cui_pop_id(ui); }

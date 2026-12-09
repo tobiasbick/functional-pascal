@@ -1775,6 +1775,14 @@ requires Profile = Target.Portable or Profile = Target.Terminal or Profile = Tar
           Rules.Reject(At, 'A row needs one cell per column.');
         end if;
 
+        if Row.Group <> null and Row.Selected then
+          Rules.Reject(At, 'A group header row cannot be selected.');
+        end if;
+
+        if Row.Group = null and Row.OnFold <> null then
+          Rules.Reject(At, 'Only a group header row takes a fold callback.');
+        end if;
+
         InNativeScope(
           false,
           procedure() begin

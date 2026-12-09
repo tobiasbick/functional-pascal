@@ -5,8 +5,6 @@ int fpas_cui_disclosure_begin(cui_ctx *ui, const char *id, const char *title,
     int kind, int open, int enabled, int focus, const char *description,
     const char *icon, const char *badge, int tone, int *node, int *header) {
     const cui_id key = cui_make_id(ui, id) ^ (kind ? 0xEC4Du : 0xACC00006u);
-    /* Reserve the temporary header scope and CUI's outgoing-body scope. */
-    if (ui->disabled_n > 30) { *node = *header = -1; return -1; }
     if (enabled && !cui_is_disabled(ui) && focus) ui->focus_next_request = key;
     bool proposed = open != 0;
     const int first = ui->node_count;

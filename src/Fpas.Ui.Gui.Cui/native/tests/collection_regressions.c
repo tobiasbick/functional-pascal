@@ -250,7 +250,7 @@ static bool check_virtual_list_resize(void) {
     return valid;
 }
 
-/** A rejected swipe draw must preserve all enclosing integer scopes. */
+/** A swipe row at the native ID stack limit draws and preserves the enclosing scope. */
 static bool check_swipe_id_capacity(void) {
     enum { capacity = 64 };
     cui_ctx *ui = cui_create(NULL);
@@ -259,22 +259,17 @@ static bool check_swipe_id_capacity(void) {
     cui_begin_frame(ui, .016f);
     for (int index = 0; index < capacity; ++index) cui_push_id_int(ui, index);
     const cui_id anchor = cui_make_id(ui, "anchor");
-    int nodes[2];
-    const int refused = fpas_cui_swipe_begin(ui, "row", NULL, NULL, NULL, 0, 0, 1, NULL, nodes);
-    bool valid = refused == -1 && cui_make_id(ui, "anchor") == anchor;
-    if (refused >= 0) fpas_cui_swipe_end(ui, refused, NULL);
-    cui_pop_id(ui);
-    const cui_id enclosing = cui_make_id(ui, "anchor");
     const char *labels[] = { NULL }, *icons[] = { CUI_ICON_CHECK };
     const int tones[] = { CUI_TONE_SUCCESS };
+    int nodes[2];
     const int row = fpas_cui_swipe_begin(ui, "row", labels, icons, tones, 1, 0, 1, NULL, nodes);
-    valid &= row >= 0;
+    bool valid = row >= 0;
     if (row >= 0) {
         cui_text(ui, "Row");
         valid &= fpas_cui_swipe_end(ui, row, NULL) == -1;
     }
-    valid &= cui_make_id(ui, "anchor") == enclosing;
-    for (int index = 1; index < capacity; ++index) cui_pop_id(ui);
+    valid &= cui_make_id(ui, "anchor") == anchor;
+    for (int index = 0; index < capacity; ++index) cui_pop_id(ui);
     cui_end_frame(ui);
     cui_destroy(ui);
     if (!valid) fprintf(stderr, "A swipe row did not preserve its enclosing native identity.\n");

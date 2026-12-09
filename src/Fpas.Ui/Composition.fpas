@@ -293,7 +293,13 @@ function Transform of (TChild, TParent)(
       end for;
 
       Result.Add(
-        new Tables.Row of TParent(Scopes.Id(Scope, Row.Id), Cells.ToArray(), Row.Selected)
+        new Tables.Row of TParent(
+          Scopes.Id(Scope, Row.Id),
+          Cells.ToArray(),
+          Row.Selected,
+          Row.Group,
+          M.Callback of (bool, TChild, TParent)(Row.OnFold, Messages)
+        )
       );
     end for;
 

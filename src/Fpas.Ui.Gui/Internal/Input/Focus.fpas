@@ -443,7 +443,12 @@ begin
       end if;
 
       for Row: Tables.Row of TMsg in Rows do
-        if Settings.Enabled and OnSelect <> null and (Preferred = null or Preferred = Row.Id) then
+        const Focusable: bool := if Row.Group = null then
+          OnSelect <> null
+        else
+          Row.OnFold <> null
+        end if;
+        if Settings.Enabled and Focusable and (Preferred = null or Preferred = Row.Id) then
           return Row.Id;
         end if;
 

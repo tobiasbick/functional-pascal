@@ -73,6 +73,7 @@ and input support. [GUI adapter](gui/host.md),
 | Copy button with transient feedback | | | Yes |
 | Icon button with tooltip, shortcut hint and busy state | | | Yes |
 | Table with text cells, sortable headings and selectable rows | Yes | Yes | Yes |
+| Table group header rows | Yes | Yes | Yes |
 | Filter bar with search and multi-value fields | Yes | Yes | Yes |
 | Keyboard panning of wide text tables | | Yes | |
 | Plain table without its surface | | | Yes |

@@ -11,9 +11,8 @@ static void fpas_virtual_list_refresh(cui_ctx *ui, cui_node *node, void *data) {
 int fpas_cui_virtual_list_begin(cui_ctx *ui, const char *id, int count, float row_height,
     int kind, float height, int enabled, float restore_offset, int *first, int *last) {
     const int list_capacity = (int)(sizeof ui->vl_stack / sizeof ui->vl_stack[0]);
-    /* CUI opens a viewport and a row column. FPAS adds a list scope and an index scope. */
-    if (ui->parent_depth > CUI_PARENT_STACK - 2 || ui->id_depth > CUI_ID_STACK - 2 ||
-        ui->vl_depth >= list_capacity) {
+    /* CUI opens a viewport and a row column, and drops layout pushes past its parent stack. */
+    if (ui->parent_depth > CUI_PARENT_STACK - 2 || ui->vl_depth >= list_capacity) {
         *first = *last = 0;
         return -1;
     }

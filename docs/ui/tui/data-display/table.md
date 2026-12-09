@@ -33,6 +33,11 @@ Use ↑/↓, Home/End or Page Up/Page Down on a focused row. Enter, Space or a c
 
 Each row occupies one terminal line. Columns support fixed, content and weighted fill widths, plus left, center and right alignment. Long cells clip at grapheme boundaries. A bounded table keeps its header in place while the wheel or row navigation scrolls the body. Use `Cell.Text` for terminal data. Composed cells such as avatars and badges require the GUI.
 
+A [group header row](../../gui/data-display/table.md#group-rows) shows ▾ before
+its first cell when the group is open and ▸ when it is closed. Enter, Space or
+a click proposes the other state through the row's `OnFold`. The stripes start
+again after each header.
+
 Set `Tables.Options.HorizontalScroll := true` to retain natural widths on a
 narrow terminal. With a body row focused, Ctrl+Left and Ctrl+Right reveal
 columns. The header pans with the body. Arrows without modifiers keep their

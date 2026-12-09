@@ -5,10 +5,8 @@
 int fpas_cui_swipe_begin(cui_ctx *ui, const char *id, const char *const *labels,
     const char *const *icons, const int *tones, int left_count, int right_count, int enabled,
     const char *icon, int *nodes) {
-    /* CUI-032: an unmatched pop after a failed push removes an enclosing identity.
-       See docs/future/cui-upstream-bugs.md#cui-032. */
-    if (ui->id_depth >= CUI_ID_STACK || ui->parent_depth > CUI_PARENT_STACK - 4 || ui->disabled_n >= 32)
-        return -1;
+    /* CUI drops a layout push past its parent stack; reserve the row's layout levels. */
+    if (ui->parent_depth > CUI_PARENT_STACK - 4) return -1;
     const int count = left_count + right_count;
     const cui_id key = cui_make_id(ui, id);
     const bool allowed = enabled && !cui_is_disabled(ui);

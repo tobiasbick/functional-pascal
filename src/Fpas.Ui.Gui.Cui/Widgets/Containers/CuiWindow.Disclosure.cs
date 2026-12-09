@@ -31,7 +31,6 @@ public sealed partial class CuiWindow
         int result = NativeMethods.DisclosureBegin(context, Stable(id), title, card ? 1 : 0,
             open ? 1 : 0, enabled ? 1 : 0, focus ? 1 : 0, description, icon, badge, tone,
             out int node, out int header);
-        if (result < 0) throw new InvalidOperationException("CUI's disabled-scope stack is full.");
         TrackControl(id, header);
         if ((result & 1) != 0) layouts.Add(new(card ? Layout.ExpandableCard : Layout.Accordion, node));
         return result;

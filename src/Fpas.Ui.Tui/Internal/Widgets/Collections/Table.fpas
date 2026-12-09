@@ -28,6 +28,21 @@ begin
   end case;
 end function;
 
+function CellCaption of TMsg(Row: T.Row of TMsg; Index: int): string;
+begin
+  const Text: string := Caption of TMsg(Row.Cells[Index]);
+  const Group: bool? := Row.Group;
+  if Index > 0 or Group = null then
+    return Text;
+  end if;
+
+  return (if Group ?? false then
+    '▾ '
+  else
+    '▸ '
+  end if) + Text;
+end function;
+
 function Heading(Column: T.Column; Order: T.Sort?; Index: int): string;
 begin
   const Title: string := Glyphs.SingleLine(Column.Title);
@@ -67,7 +82,7 @@ begin
         for Row: T.Row of TMsg in Rows do
           Preferred[Index] := Sys.Math.Max(
             Preferred[Index],
-            Glyphs.Measure(Caption of TMsg(Row.Cells[Index]))
+            Glyphs.Measure(CellCaption of TMsg(Row, Index))
           );
         end for;
     end case;
@@ -259,11 +274,25 @@ begin
     Style.Foreground,
     Th.Rgb(Theme.Colors.SurfaceMuted, Style.Background ?? 0)
   );
+  var Band: int := 0;
   for Index: int := 0 to Value.Rows.Length - 1 do
     const Row: T.Row of TMsg := Value.Rows[Index];
+    const Group: bool? := Row.Group;
+    const Fold: Sys.Func of (bool, TMsg)? := Row.OnFold;
     const Box: F.Rect := new F.Rect(Area.X, Body.Y + Index - View.Offset, Width, 1);
-    if Value.OnSelect <> null and Value.Settings.Enabled and Limit.Height > 0 then
+    const Focusable: bool := if Group = null then
+      Value.OnSelect <> null
+    else
+      Fold <> null
+    end if;
+    if Focusable and Value.Settings.Enabled and Limit.Height > 0 then
       Stops.Add(new Scene.NavigationStop(Row.Id, Box, Value.Id, Value.Id));
+    end if;
+    const Striping: bool := Group = null and Value.Settings.Striped and Band mod 2 = 1;
+    Band := if Group = null then
+      Band + 1
+    else
+      0
     end if;
     const Bounds: F.Rect := F.Intersect(Box, Limit);
     if Bounds.Height = 0 or Bounds.Width = 0 then
@@ -272,7 +301,7 @@ begin
     const Colors: Terminal.Style := if Row.Selected then
       Theme.Buttons.Active.Normal
     else
-      if Value.Settings.Striped and Index mod 2 = 1 then
+      if Striping then
         Striped
       else
         Style
@@ -282,7 +311,7 @@ begin
     X := Area.X - Left;
     for Column: int := 0 to Sizes.Length - 1 do
       PaintCell(
-        Caption of TMsg(Row.Cells[Column]),
+        CellCaption of TMsg(Row, Column),
         Value.Columns[Column].Align,
         new F.Rect(X, Box.Y, Sizes[Column], 1),
         Bounds,
@@ -290,6 +319,32 @@ begin
       );
       X := X + Sizes[Column] + 1;
     end for;
+
+    if Group <> null then
+      case Fold of
+        when is Sys.Func of (bool, TMsg) as Notify:
+          Register(
+            new Scene.Control of TMsg(
+              Row.Id,
+              Caption of TMsg(Row.Cells[0]),
+              'table-group',
+              (Group ?? false).ToString(),
+              Bounds,
+              Scope,
+              FocusReturn,
+              Value.Settings.Enabled,
+              (Scene.Binding of TMsg).Invoke(
+                new Actions.Proposal of (bool, TMsg)(Notify, not (Group ?? false))
+              ),
+              S.ButtonVariant.Ghost,
+              Pan := Pan
+            )
+          );
+        else
+      end case;
+
+      continue;
+    end if;
 
     case Value.OnSelect of
       when is Sys.Func of (string, TMsg) as Notify:

@@ -1,0 +1,190 @@
+// [Documentation](../../../docs/ui/gui/data-display/table.md#group-rows)
+
+unit GalleryTableGroupContract;
+
+uses Fpas.Ui.Composition as Composition;
+uses Fpas.Ui.Elements as E;
+uses Fpas.Ui.Gui.Application as Gui;
+uses Fpas.Ui.Gui.Cui as Cui;
+uses Fpas.Ui.Gui.Internal.Hosting.Session as Host;
+uses Fpas.Ui.Layout as L;
+uses Fpas.Ui.Mvu.Application as Mvu;
+uses Fpas.Ui.Widgets.Collections.Tables as Tables;
+
+uses GalleryHostAssertions as A;
+uses System as Sys;
+
+type Msg = variant
+  Fold(Open: bool);
+  Select(Id: string);
+end variant;
+
+type Model = record
+  public Open: bool;
+  public Selected: string;
+end record;
+
+function Rows of TMsg(
+  Open: bool;
+  Selected: string;
+  Fold: Sys.Func of (bool, TMsg)
+): array of Tables.Row of TMsg;
+  function Data(Id: string; Name: string): Tables.Row of TMsg;
+  begin
+    return new Tables.Row of TMsg(
+      Id,
+      [(Tables.Cell of TMsg).Text(Name), (Tables.Cell of TMsg).Text('1')],
+      Selected = Id
+    );
+  end function;
+begin
+  const Header: Tables.Row of TMsg := new Tables.Row of TMsg(
+    'fruit',
+    [(Tables.Cell of TMsg).Text('Fruit'), (Tables.Cell of TMsg).Text('2')],
+    Group := Open,
+    OnFold := Fold
+  );
+  if Open then
+    return [Header, Data('apple', 'Apple'), Data('pear', 'Pear'), Data('other', 'Other')];
+  end if;
+
+  return [Header, Data('other', 'Other')];
+end function;
+
+function View(State: Model; _Viewport: L.Viewport): E.Element of Msg;
+begin
+  const Columns: array of Tables.Column := [
+    new Tables.Column('Name'),
+    new Tables.Column('Count', Align := Tables.Alignment.End)
+  ];
+  const Child: E.Element of bool := Tables.Table of bool(
+    'files',
+    Columns,
+    Rows of bool(State.Open, State.Selected, function(Open: bool): bool => Open)
+  );
+  return E.Column of Msg(
+    Tables.Table of Msg(
+      'files',
+      Columns,
+      Rows of Msg(State.Open, State.Selected, Msg.Fold),
+      OnSelect := Msg.Select,
+      Settings := new Tables.Options(Striped := true)
+    ),
+    Composition.Map of (bool, Msg)(Composition.IdScope of bool('groups', Child), Msg.Fold)
+  );
+end function;
+
+// Checks that a group header row folds through Update and that its rows follow the model.
+// ## Parameters
+// - `Renderer`: Native renderer under test.
+public procedure Verify(Renderer: Cui.CuiRenderer);
+  function Update(State: Model; Message: Msg): Mvu.Transition of (Model, Msg);
+  begin
+    case Message of
+      when Msg.Fold(const Open: bool):
+        Folds := Folds + 1;
+        return new Mvu.Transition of (Model, Msg)(new Model(Open, State.Selected), []);
+      when Msg.Select(const Id: string):
+        return new Mvu.Transition of (Model, Msg)(new Model(State.Open, Id), []);
+    end case;
+  end function;
+
+  procedure Inject();
+  begin
+    Window.MovePointer(X, Y);
+    if Button >= 0 then
+      Window.SetLeftButton(Button = 1);
+      Button := -1;
+    end if;
+
+    if Key > 0 then
+      Window.SetKey(Key, true);
+      Window.SetKey(Key, false);
+      Key := 0;
+    end if;
+  end procedure;
+
+  procedure Step(Session: Gui.Session of Msg);
+  begin
+    A.Check(Session.Step(), 'Table group session closed.');
+  end procedure;
+
+  function Control(Session: Gui.Session of Msg; Id: string): Gui.Control;
+  begin
+    for Item: Gui.Control in Session.Snapshot().Controls do
+      if Item.Id = Id then
+        return Item;
+      end if;
+    end for;
+
+    raise new Sys.InvalidOperationException('Missing table control: ' + Id);
+  end function;
+
+  function Shows(Session: Gui.Session of Msg; Id: string): bool;
+  begin
+    for Item: Gui.Control in Session.Snapshot().Controls do
+      if Item.Id = Id then
+        return true;
+      end if;
+    end for;
+
+    return false;
+  end function;
+  procedure Click(Session: Gui.Session of Msg; Id: string);
+  begin
+    const Area: Cui.CuiRectangle := Control(Session, Id).Bounds;
+    A.Check(Area.Width > 0.0F and Area.Height > 0.0F, 'Table control is not visible: ' + Id);
+    X := Area.X + Area.Width / 2.0F;
+    Y := Area.Y + Area.Height / 2.0F;
+    Step(Session);
+    Button := 1;
+    Step(Session);
+    Button := 0;
+    Step(Session);
+    Step(Session);
+  end procedure;
+begin
+  var Folds: int := 0;
+  var X: float := -1.0F;
+  var Y: float := -1.0F;
+  var Button: int := -1;
+  var Key: int := 0;
+  const Window: Cui.CuiWindow := new Cui.CuiWindow('FPas table groups', 560, 520, Renderer, true);
+  Window.SetReducedMotion(true);
+  using const Session: Gui.Session of Msg := Host.Start of (Model, Msg)(
+    new Model(true, ''),
+    Update,
+    View,
+    Window,
+    32,
+    Inject
+  );
+  Step(Session);
+  Step(Session);
+  const Header: Gui.Control := Control(Session, 'fruit');
+  A.Check(
+    Header.Role = 'table-group' and Header.Value = 'True' and Header.Enabled,
+    'The open group header must be an enabled table-group control.'
+  );
+  A.Check(Shows(Session, 'apple'), 'An open group must show its rows.');
+
+  Click(Session, 'fruit');
+  A.Check(Folds = 1, 'A click on the group header must propose one fold.');
+  A.Check(Control(Session, 'fruit').Value = 'False', 'The group must follow the model.');
+  A.Check(not Shows(Session, 'apple'), 'A closed group must hide its rows.');
+
+  Click(Session, 'other');
+  A.Check(Control(Session, 'other').Value = 'True', 'A data row must stay selectable.');
+  A.Check(Folds = 1, 'Selecting a data row must not fold the group.');
+
+  Key := 2;
+  Step(Session);
+  Step(Session);
+  A.Check(Folds = 1, 'Enter on a focused data row must not fold the group.');
+
+  Click(Session, 'groups/fruit');
+  A.Check(Folds = 2, 'A mapped group header must deliver its fold.');
+  A.Check(Shows(Session, 'apple'), 'The mapped fold must reopen the group.');
+end procedure;
+
+end unit;

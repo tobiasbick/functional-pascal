@@ -389,6 +389,81 @@ begin
   Check(Session.Snapshot().Controls[2].Value = 'false', 'A model can decline the proposed change.');
 end procedure;
 
+procedure GroupedTable();
+  function View(State: int): E.Element of int;
+  begin
+    const Header: Tables.Row of int := new Tables.Row of int(
+      'fruit',
+      [(Tables.Cell of int).Text('Fruit'), (Tables.Cell of int).Text('2')],
+      Group := State = 1,
+      OnFold := function(Open: bool): int => if Open then
+        1
+      else
+        0
+      end if
+    );
+    const Other: Tables.Row of int := new Tables.Row of int(
+      'other',
+      [(Tables.Cell of int).Text('Other'), (Tables.Cell of int).Text('1')]
+    );
+    const Rows: array of Tables.Row of int := if State = 1 then
+      [
+        Header,
+        new Tables.Row of int(
+          'apple',
+          [(Tables.Cell of int).Text('Apple'), (Tables.Cell of int).Text('1')]
+        ),
+        Other
+      ]
+    else
+      [Header, Other]
+    end if;
+    return Tables.Table of int(
+      'files',
+      [new Tables.Column('Name'), new Tables.Column('N', Align := Tables.Alignment.Right)],
+      Rows,
+      Settings := new Tables.Options(Striped := true)
+    );
+  end function;
+  procedure Send(Session: Tui.HeadlessSession; Input: Tui.Input);
+  begin
+    discard Session.Send(Input);
+    case Session.Step() of
+      when Tui.StepResult.Failed(_, _, _, const Reason: string):
+        raise new Sys.Exception(Reason);
+      else
+    end case;
+  end procedure;
+begin
+  using const Session: Tui.HeadlessSession := Headless.Start of (int, int)(1, Update, View, 14, 5);
+  const Initial: Tui.Frame := Session.Snapshot();
+  const Header: Tui.ControlSnapshot := Initial.Controls[0];
+  Check(
+    Header.Id = 'fruit' and Header.Role = 'table-group' and Header.Value = 'True'
+    and Initial.Controls.Length = 1,
+    'Only the group header of a table without row selection takes input.'
+  );
+  Check(
+    Initial.Lines[1].StartsWith('▾ Fruit') and Initial.Lines[1].EndsWith('2')
+    and Initial.Lines[2].StartsWith('Apple') and Initial.Lines[3].StartsWith('Other'),
+    'An open group shows a down chevron and the rows under it.'
+  );
+  Send(Session, Tui.Input.KeyPress(Keys.Key.Enter, Keys.KeyModifiers.None));
+  const Closed: Tui.Frame := Session.Snapshot();
+  Check(
+    Closed.Controls[0].Value = 'False' and Closed.Lines[1].StartsWith('▸ Fruit')
+    and Closed.Lines[2].StartsWith('Other'),
+    'Enter folds the group through the model.'
+  );
+  Send(Session, Tui.Input.Click(Header.Column + 3, Header.Row));
+  Check(
+    Session.Snapshot().Controls[
+      0
+    ].Value = 'True' and Session.Snapshot().Lines[2].StartsWith('Apple'),
+    'A click unfolds the group.'
+  );
+end procedure;
+
 procedure ActivityAndPlots();
   function View(State: int): E.Element of int;
   begin
@@ -469,6 +544,7 @@ end procedure;
 begin
   SwitchRows();
   TextTable();
+  GroupedTable();
   ActivityAndPlots();
   BorderlessStatus();
   PersistentDialog();

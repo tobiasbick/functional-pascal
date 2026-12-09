@@ -47,16 +47,21 @@ public type Cell of TMsg = variant
   Content(Children: array of E.Element of TMsg);
 end variant;
 
-// One table row with its model-owned selection.
+// One table row with its model-owned selection, or a group header row.
 // ## Type parameters
 // - `TMsg`: Application message type.
 public type Row of TMsg = record
   // Stable row identity.
   public Id: string;
-  // One cell per column.
+  // One cell per column. A group header row holds the group's name and totals.
   public Cells: array of Cell of TMsg;
-  // Whether the row is selected.
+  // Whether the row is selected. A group header row is never selected.
   public Selected: bool := false;
+  // Null for a data row. True or false makes a group header row that is open or closed.
+  // Put the group's rows after it only while it is open.
+  public Group: bool? := null;
+  // Maps the open state that a group header row proposes. Null disables the header.
+  public OnFold: Sys.Func of (bool, TMsg)? := null;
 end record;
 
 // Table presentation and input settings.

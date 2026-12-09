@@ -19,6 +19,10 @@ internal static partial class NativeMethods
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int TableRow(nint context, string id, int selected, int enabled, int focus, out int node);
 
+    [LibraryImport(Library, EntryPoint = "fpas_cui_table_group_row", StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int TableGroupRow(nint context, string id, int open, int enabled, int focus, out int node);
+
     [LibraryImport(Library, EntryPoint = "fpas_cui_table_cell", StringMarshalling = StringMarshalling.Utf8)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void TableCell(nint context, string? text);

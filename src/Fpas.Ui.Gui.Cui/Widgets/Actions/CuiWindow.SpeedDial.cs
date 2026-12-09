@@ -41,7 +41,6 @@ public sealed partial class CuiWindow
         fixed (int* parts = nodes)
             choice = NativeMethods.SpeedDial(context, Stable(id), labels, icons, labels.Length,
                 icon, tooltip, placement, enabled ? 1 : 0, focus, parts, out open);
-        if (choice == -2) throw new InvalidOperationException("CUI's disabled-scope stack is full.");
         if (trackAction is null) return new(choice, open != 0, []);
         TrackControl(id, nodes[0]);
         List<int> visible = [];

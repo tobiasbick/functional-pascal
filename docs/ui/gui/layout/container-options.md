@@ -67,8 +67,9 @@ Wrap a graphical element with `Elements.ClickOnPressScope of TMsg(Child, OnPress
 to activate its controls when the pointer button goes down. The default is
 true. Controls outside the scope activate when the button comes up. A false
 flag restores release activation inside an enclosing scope. Controls that
-drag keep release activation. The keyboard is not affected. CUI keeps 32
-nested scopes, and the host rejects a deeper scope.
+drag keep release activation, and so do the window buttons of a custom title
+bar. The keyboard is not affected. CUI keeps 32 nested scopes. A deeper scope
+keeps the mode of the scope around it.
 
 ## See also
 

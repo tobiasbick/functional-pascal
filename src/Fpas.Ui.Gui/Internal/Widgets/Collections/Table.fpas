@@ -108,34 +108,69 @@ begin
   end if;
 
   for Row: T.Row of TMsg in Rows do
-    const Token: string := C.Token('table-row', Row.Id);
-    const RowEnabled: bool := Enabled and OnSelect <> null;
-    if Frame.Window.BeginTableRow(
-      Token,
-      Row.Selected,
-      Enabled,
-      C.WantsFocus of TMsg(Frame, Row.Id, Token, RowEnabled),
-      not Frame.PaintingClosed
-    ) and RowEnabled
-    then
-      case OnSelect of
-        when is Sys.Func of (string, TMsg) as Notify:
-          Frame.Messages.Add(Notify.Invoke(Row.Id));
-        else
-      end case;
-    end if;
-
-    if not Frame.PaintingClosed then
-      Frame.Controls.Add(
-        new App.Control(
-          Row.Id,
-          '',
-          'table-row',
-          new Cui.CuiRectangle(),
-          RowEnabled,
-          Value := Row.Selected.ToString()
-        )
+    const Group: bool? := Row.Group;
+    if Group <> null then
+      const Token: string := C.Token('table-group', Row.Id);
+      const Shown: bool := Group ?? false;
+      const Fold: Sys.Func of (bool, TMsg)? := Row.OnFold;
+      const FoldEnabled: bool := Enabled and Fold <> null;
+      const Open: bool := Frame.Window.BeginTableGroupRow(
+        Token,
+        Shown,
+        FoldEnabled,
+        C.WantsFocus of TMsg(Frame, Row.Id, Token, FoldEnabled),
+        not Frame.PaintingClosed
       );
+      if FoldEnabled and Open <> Shown then
+        case Fold of
+          when is Sys.Func of (bool, TMsg) as Notify:
+            Frame.Messages.Add(Notify.Invoke(Open));
+          else
+        end case;
+      end if;
+
+      if not Frame.PaintingClosed then
+        Frame.Controls.Add(
+          new App.Control(
+            Row.Id,
+            '',
+            'table-group',
+            new Cui.CuiRectangle(),
+            FoldEnabled,
+            Value := Shown.ToString()
+          )
+        );
+      end if;
+    else
+      const Token: string := C.Token('table-row', Row.Id);
+      const RowEnabled: bool := Enabled and OnSelect <> null;
+      if Frame.Window.BeginTableRow(
+        Token,
+        Row.Selected,
+        Enabled,
+        C.WantsFocus of TMsg(Frame, Row.Id, Token, RowEnabled),
+        not Frame.PaintingClosed
+      ) and RowEnabled
+      then
+        case OnSelect of
+          when is Sys.Func of (string, TMsg) as Notify:
+            Frame.Messages.Add(Notify.Invoke(Row.Id));
+          else
+        end case;
+      end if;
+
+      if not Frame.PaintingClosed then
+        Frame.Controls.Add(
+          new App.Control(
+            Row.Id,
+            '',
+            'table-row',
+            new Cui.CuiRectangle(),
+            RowEnabled,
+            Value := Row.Selected.ToString()
+          )
+        );
+      end if;
     end if;
 
     for Cell: T.Cell of TMsg in Row.Cells do

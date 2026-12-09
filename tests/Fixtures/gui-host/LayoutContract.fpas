@@ -94,6 +94,40 @@ begin
     'span palette'
   );
 
+  for Profile: V.Target in [V.Target.Graphical, V.Target.Terminal] do
+    Reject(
+      Tables.Table of int(
+        'groups',
+        [new Tables.Column('Name')],
+        [
+          new Tables.Row of int(
+            'fruit',
+            [(Tables.Cell of int).Text('Fruit')],
+            Selected := true,
+            Group := true
+          )
+        ]
+      ),
+      Profile,
+      'group header row cannot be selected'
+    );
+    Reject(
+      Tables.Table of int(
+        'groups',
+        [new Tables.Column('Name')],
+        [
+          new Tables.Row of int(
+            'apple',
+            [(Tables.Cell of int).Text('Apple')],
+            OnFold := function(Open: bool): int => 1
+          )
+        ]
+      ),
+      Profile,
+      'fold callback'
+    );
+  end for;
+
   Reject(E.Gap of int(L.Measure.Logical(-1)), V.Target.Graphical, 'nonnegative');
   Reject(E.Gap of int(L.Measure.Cells(1)), V.Target.Graphical, 'terminal');
   Reject(E.Gap of int(L.Measure.Points(float.PositiveInfinity)), V.Target.Graphical, 'finite');

@@ -5,7 +5,6 @@ namespace Fpas.Ui.Gui.Cui;
 
 public sealed partial class CuiWindow
 {
-    private const int ClickOnPressCapacity = 32;
     private int disabledScopeDepth;
     private int clickOnPressDepth;
 
@@ -33,10 +32,6 @@ public sealed partial class CuiWindow
     {
         CheckFrame();
         ArgumentNullException.ThrowIfNull(draw);
-        // CUI-180 (docs/future/cui-upstream-bugs.md#cui-180): CUI ignores a push past its
-        // capacity but still pops, so a full stack would end an enclosing scope early.
-        if (clickOnPressDepth == ClickOnPressCapacity)
-            throw new InvalidOperationException("CUI's click-on-press stack is full.");
         clickOnPressDepth++;
         NativeMethods.PushClickOnPress(context, onPress ? (byte)1 : (byte)0);
         try { draw(); }

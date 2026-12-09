@@ -45,21 +45,49 @@ public sealed class CuiClickOnPressTests
         }
     }
 
-    /// <summary>The scope rejects frame changes inside it and a nesting deeper than CUI's stack.</summary>
+    /// <summary>The scope rejects frame changes inside it.</summary>
     [GuiFact]
-    public void ScopeGuardsTheFrameAndTheNativeStack()
+    public void ScopeGuardsTheFrame()
     {
-        using var window = new CuiWindow("Click on press stack", 360, 200, CuiRenderer.Software, continuous: true);
+        using var window = new CuiWindow("Click on press frame", 360, 200, CuiRenderer.Software, continuous: true);
         Assert.True(window.NextFrame());
         window.ClickOnPressScope(true, () => Assert.Throws<InvalidOperationException>(window.Present));
-        Assert.Throws<InvalidOperationException>(() => Nest(33));
-        Nest(32);
         window.Present();
+    }
+
+    /// <summary>Nested scopes past CUI's 32 overrides end without ending the scope around them.</summary>
+    [GuiFact]
+    public void DeepScopesKeepTheEnclosingMode()
+    {
+        using var window = new CuiWindow("Click on press stack", 360, 200, CuiRenderer.Software, continuous: true);
+        window.SetReducedMotion(true);
+        var button = Draw(-1, -1, false, out _);
+        float x = button.X + button.Width / 2, y = button.Y + button.Height / 2;
+        Draw(x, y, false, out _);
+        Draw(x, y, true, out bool pressed);
+        Assert.True(pressed);
+
+        CuiRectangle Draw(float px, float py, bool down, out bool clicked)
+        {
+            Assert.True(window.NextFrame());
+            window.MovePointer(px, py);
+            window.SetLeftButton(down);
+            bool result = false;
+            var rectangle = default(CuiRectangle);
+            window.ClickOnPressScope(true, () =>
+            {
+                Nest(33);
+                result = window.Button("Press");
+                rectangle = window.LastRectangle;
+            });
+            window.Present();
+            clicked = result;
+            return rectangle;
+        }
 
         void Nest(int depth)
         {
-            if (depth == 0) window.Text("Inside");
-            else window.ClickOnPressScope(true, () => Nest(depth - 1));
+            if (depth > 0) window.ClickOnPressScope(false, () => Nest(depth - 1));
         }
     }
 }

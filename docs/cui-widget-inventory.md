@@ -710,7 +710,8 @@ table, tree, list items, reorderable list, accordion and virtual list.
   original People example. Windows checks cover reversing the sort, selecting a
   row and the focus rings on headers and rows. Columns accept
   `DescendingFirst`, and `Scrolls.RevealRow` reveals a row
-  (`cui_table_reveal_row`). `Plain` omits the surface. The [terminal table](ui/tui/data-display/table.md)
+  (`cui_table_reveal_row`). `Plain` omits the surface. [Group header rows](ui/gui/data-display/table.md#group-rows)
+  fold the rows under them (`cui_table_group_row`). The [terminal table](ui/tui/data-display/table.md)
   shows the same people, sort and selection with text cells.
 
 The terminal table can preserve wide columns and pan its header and body together with Ctrl+Left and Ctrl+Right.

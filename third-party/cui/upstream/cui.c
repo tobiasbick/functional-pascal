@@ -491,8 +491,9 @@ typedef struct cui_modal_layer {
     int z;
 } cui_modal_layer;
 cui_interact cui__interact(cui_ctx *ui, cui_id id, int flags);
-/* the layer is the modal's, or a popup opened from inside it (cui_core.c) */
-bool cui__layer_in_modal(cui_ctx *ui, cui_id layer, cui_id modal);
+/* the layer is the modal's, or a popup opened from inside it, open or with closed_popups also
+ * one that has just closed (cui_core.c) */
+bool cui__layer_in_modal(cui_ctx *ui, cui_id layer, cui_id modal, bool closed_popups);
 void cui__mark_interactive(cui_ctx *ui, int node, int flags);
 void cui__set_cursor(cui_ctx *ui, cui_cursor c);
 void cui__wakeup_after(cui_ctx *ui, float seconds);
@@ -586,11 +587,14 @@ struct cui_ctx {
 
     /* ids */
     cui_id id_stack[CUI_ID_STACK]; int id_depth;
+    int id_overflow;   /* pushes past the stack: their pops must not pop a parent */
     int auto_counter[CUI_ID_STACK];
     int disabled_depth;
     bool disabled_stack[32]; int disabled_n;
+    int disabled_overflow;   /* pushes past the stack: their pops must not pop a parent */
     bool click_on_press;
     bool click_on_press_stack[32]; int click_on_press_n;
+    int click_on_press_overflow;   /* skipped scopes still need matching pops */
 
     /* state store (open addressing over chained entries) */
     cui_state_entry *states; int state_count, state_cap;
@@ -7536,12 +7540,14 @@ static void cui__paint_window_glyph(cui_ctx *ui, cui_node *n, void *data) {
     }
 }
 
-/* One window button: as high as the bar, no focus stop, and a click leaves the focus where it
- * was, as on the system's title bar; close turns red under the pointer. Returns true when
- * clicked. */
+/* One window button: as high as the bar, no focus stop, a click leaves the focus where it was
+ * and lands on release also with click-on-press, as on the system's title bar; close turns red
+ * under the pointer. Returns true when clicked. */
 static bool cui__window_button(cui_ctx *ui, const char *id_str, cui_window_button kind, bool dim) {
     cui_id id = cui_make_id(ui, id_str);
+    cui_push_click_on_press(ui, false);
     cui_interact r = cui__interact(ui, id, CUI_IF_KEEP_FOCUS);
+    cui_pop_click_on_press(ui);
     float *hover = cui_state(ui, id, sizeof *hover);
     cui__tween(ui, hover, r.hovered || r.pressed ? 1.0f : 0.0f, CUI__T_HOVER);
     bool close = kind == CUI_WINDOW_BUTTON_CLOSE;
@@ -10413,17 +10419,19 @@ cui_id cui__make_id_at(cui_ctx *ui, const char *str, int depth) {
     return cui__hash_str(keep ? keep : str, cui__seed_at(ui, depth));
 }
 
-void cui_push_id(cui_ctx *ui, const char *str) {
-    cui_id id = cui_make_id(ui, str);
+/* Past the stack's capacity a push is only counted: ids keep the deepest seed until its pop. */
+static void cui__push_id_value(cui_ctx *ui, cui_id id) {
     if (ui->id_depth < CUI_ID_STACK) { ui->auto_counter[ui->id_depth] = 0; ui->id_stack[ui->id_depth++] = id; }
+    else ui->id_overflow++;
 }
 
-void cui_push_id_int(cui_ctx *ui, int v) {
-    cui_id id = cui__hash(&v, sizeof v, cui__seed(ui));
-    if (ui->id_depth < CUI_ID_STACK) { ui->auto_counter[ui->id_depth] = 0; ui->id_stack[ui->id_depth++] = id; }
-}
+void cui_push_id(cui_ctx *ui, const char *str) { cui__push_id_value(ui, cui_make_id(ui, str)); }
+void cui_push_id_int(cui_ctx *ui, int v) { cui__push_id_value(ui, cui__hash(&v, sizeof v, cui__seed(ui))); }
 
-void cui_pop_id(cui_ctx *ui) { if (ui->id_depth > 0) ui->id_depth--; }
+void cui_pop_id(cui_ctx *ui) {
+    if (ui->id_overflow > 0) ui->id_overflow--;
+    else if (ui->id_depth > 0) ui->id_depth--;
+}
 
 cui_id cui_last_id(cui_ctx *ui) { return ui->last_id; }
 cui_rect cui_last_rect(cui_ctx *ui) { return cui__prev_rect(ui, ui->last_id); }
@@ -10432,21 +10440,26 @@ bool cui_last_hovered(cui_ctx *ui) { return ui->last_id && ui->hot == ui->last_i
 
 bool cui_is_disabled(cui_ctx *ui) { return ui->disabled_depth > 0; }
 void cui_push_disabled(cui_ctx *ui, bool d) {
-    if (ui->disabled_n < 32) ui->disabled_stack[ui->disabled_n++] = d;
-    if (d) ui->disabled_depth++;
+    if (ui->disabled_n < CUI_COUNTOF(ui->disabled_stack)) {
+        ui->disabled_stack[ui->disabled_n++] = d;
+        if (d) ui->disabled_depth++;
+    } else ui->disabled_overflow++;   /* the scope around it holds until the matching pop */
 }
 void cui_pop_disabled(cui_ctx *ui) {
-    if (ui->disabled_n > 0 && ui->disabled_stack[--ui->disabled_n]) ui->disabled_depth--;
+    if (ui->disabled_overflow > 0) ui->disabled_overflow--;
+    else if (ui->disabled_n > 0 && ui->disabled_stack[--ui->disabled_n]) ui->disabled_depth--;
 }
 void cui_set_click_on_press(cui_ctx *ui, bool enabled) { ui->click_on_press = enabled; }
 bool cui_is_click_on_press(cui_ctx *ui) {
     return ui->click_on_press_n > 0 ? ui->click_on_press_stack[ui->click_on_press_n - 1] : ui->click_on_press;
 }
 void cui_push_click_on_press(cui_ctx *ui, bool enabled) {
-    if (ui->click_on_press_n < 32) ui->click_on_press_stack[ui->click_on_press_n++] = enabled;
+    if (ui->click_on_press_n < CUI_COUNTOF(ui->click_on_press_stack)) ui->click_on_press_stack[ui->click_on_press_n++] = enabled;
+    else ui->click_on_press_overflow++;
 }
 void cui_pop_click_on_press(cui_ctx *ui) {
-    if (ui->click_on_press_n > 0) ui->click_on_press_n--;
+    if (ui->click_on_press_overflow > 0) ui->click_on_press_overflow--;
+    else if (ui->click_on_press_n > 0) ui->click_on_press_n--;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -10806,12 +10819,14 @@ static void cui__compute_hot(cui_ctx *ui) {
     }
 }
 
-/* A popup has its own layer but stays in the Tab scope of its modal. */
-bool cui__layer_in_modal(cui_ctx *ui, cui_id layer, cui_id modal) {
+/* A popup has its own layer but stays in the Tab scope of its modal. A closed popup leaves
+ * that scope; with closed_popups it still counts, for as long as its record keeps its parent
+ * (a few frames after it closes). */
+bool cui__layer_in_modal(cui_ctx *ui, cui_id layer, cui_id modal, bool closed_popups) {
     for (int depth = 0; depth <= ui->popup_count; depth++) {
         if (layer == modal) return true;
         cui_popup *popup = cui__popup_get(ui, layer, false);
-        if (!popup || !popup->open) return false;
+        if (!popup || (!popup->open && !closed_popups)) return false;
         layer = popup->parent_layer;
     }
     return false;
@@ -10825,7 +10840,7 @@ static void cui__keyboard_tab(cui_ctx *ui, cui_id tab_owner) {
         for (int i = 0; i < ui->prev_focus_count; i++) {
             const cui__focus_entry *entry = &ui->prev_focus_order[i];
             if (ui->prev_modal.id) {
-                if (!cui__layer_in_modal(ui, entry->layer, ui->prev_modal.id)) continue;
+                if (!cui__layer_in_modal(ui, entry->layer, ui->prev_modal.id, false)) continue;
             } else if (entry->scope.inactive || entry->scope.id != ui->prev_active_focus_scope) continue;
             if (entry->id == ui->focus) cur = n;
             cand[n++] = i;
@@ -10852,7 +10867,7 @@ bool cui_component_has_input(cui_ctx *ui, cui_id id) {
     cui_modal_layer modal = ui->in_frame ? ui->prev_modal : ui->modal;
     for (int i = 0; i < count; i++) if (order[i].id == id && order[i].component_input) {
         cui_id layer = order[i].layer;
-        if (modal.id && !cui__layer_in_modal(ui, layer, modal.id)) return false;
+        if (modal.id && !cui__layer_in_modal(ui, layer, modal.id, false)) return false;
         int z = layer == modal.id ? modal.z : 0;
         for (int p = 0; p < ui->popup_count; p++)
             if (ui->popups[p].id == layer) z = ui->popups[p].z;
@@ -11094,10 +11109,13 @@ void cui_begin_frame(cui_ctx *ui, float dt) {
     ui->float_count = 0;
     ui->parent_depth = 0;
     ui->id_depth = 0;
+    ui->id_overflow = 0;
     ui->auto_counter[0] = 0;
     ui->disabled_depth = 0;
     ui->disabled_n = 0;
+    ui->disabled_overflow = 0;
     ui->click_on_press_n = 0;
+    ui->click_on_press_overflow = 0;
     ui->layer_depth = 0;
     ui->current_layer = 0;
     ui->last_node = -1;
@@ -13490,7 +13508,9 @@ void cui__paint_focus_ring_node(cui_ctx *ui, cui_node *n, void *data);
 
 typedef struct { cui_spring t; float hover; float content_h; bool init; } cui__acc_state;
 
-typedef struct { float angle; cui_color color; float size; const char *icon; } cui__rot_icon;
+/* mirror_rtl: when set, the chevron mirrors right to left and the resolved direction is
+ * written there, for the next frame's keys */
+typedef struct { float angle; cui_color color; float size; const char *icon; bool *mirror_rtl; } cui__rot_icon;
 
 static void cui__paint_rot_icon(cui_ctx *ui, cui_node *n, void *data) {
     cui__rot_icon *p = data;
@@ -13498,7 +13518,12 @@ static void cui__paint_rot_icon(cui_ctx *ui, cui_node *n, void *data) {
     cui_rect r = n->rect;
     float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f;
     float s = p->size * 0.22f;
-    float ca = cosf(p->angle), sa = sinf(p->angle);
+    float angle = p->angle;
+    if (p->mirror_rtl) {
+        *p->mirror_rtl = n->rtl;
+        if (n->rtl) angle = -angle;
+    }
+    float ca = cosf(angle), sa = sinf(angle);
     cui_vec2 pts[3] = { { -s * 1.6f, -s * 0.8f }, { 0, s * 0.8f }, { s * 1.6f, -s * 0.8f } };
     for (int k = 0; k < 3; k++) {
         float x = pts[k].x, y = pts[k].y;
@@ -13508,13 +13533,18 @@ static void cui__paint_rot_icon(cui_ctx *ui, cui_node *n, void *data) {
     cui_draw_polyline(ui, pts, 3, 1.6f, p->color, false);
 }
 
-void cui__chevron_node(cui_ctx *ui, float angle, float size, cui_color color) {
+static void cui__rot_chevron(cui_ctx *ui, float angle, float size, cui_color color, bool *mirror_rtl) {
     int i = cui__leaf(ui, 0, CUI_PX(size), CUI_PX(size));
     cui__rot_icon *p = cui__frame_alloc(ui, sizeof *p);
     p->angle = angle; p->color = color; p->size = size;
+    p->mirror_rtl = mirror_rtl;
     ui->nodes[i].paint = cui__paint_rot_icon;
     ui->nodes[i].paint_data = p;
     ui->nodes[i].self_align = CUI_ALIGN_CENTER;
+}
+
+void cui__chevron_node(cui_ctx *ui, float angle, float size, cui_color color) {
+    cui__rot_chevron(ui, angle, size, color, NULL);
 }
 
 bool cui_accordion_begin(cui_ctx *ui, const char *title, bool *open) {
@@ -13785,8 +13815,12 @@ struct cui_table_build {
     const cui_table_column *cols;
     int ncols;
     int col;              /* next cell index */
-    int row_index;
+    int row_index;        /* cui_table_row calls so far: the rows' numbers */
+    int group_index;      /* cui_table_group_row calls so far: the group rows' own numbers */
+    int rows_built;       /* rows of either kind, for the hairlines between them */
+    int stripe;           /* data rows since the last group row: the stripe's parity */
     bool in_row;
+    bool held_cell;       /* a group row opened its first cell for the chevron: the next cui_table_cell goes on in it */
     bool compact, striped, selectable;
     bool scroll;
     cui_id body;          /* the scrolling body, when `scroll` */
@@ -13803,6 +13837,7 @@ static void cui__table_close_row(cui_ctx *ui, struct cui_table_build *t) {
     }
     cui__close(ui);   /* row */
     t->in_row = false;
+    t->held_cell = false;
 }
 
 void cui__sort_header_click(cui_table_sort *sort, int column, bool descending_first) {
@@ -13917,16 +13952,22 @@ bool cui_table_begin_ex(cui_ctx *ui, const char *id_str, const cui_table_column 
     return true;
 }
 
+/* Ends the row before and draws the hairline between it and the next. */
+static void cui__table_row_line(cui_ctx *ui, struct cui_table_build *t) {
+    cui__table_close_row(ui, t);
+    if (t->rows_built++ > 0) {
+        int line = cui__leaf(ui, 0, CUI_FILL, CUI_PX(1));
+        ui->nodes[line].bg = CUI_C(ui, BORDER_SUBTLE);
+    }
+}
+
 /** Begin a row and show its focus separately from its selection. */
 bool cui_table_row(cui_ctx *ui, bool selected) {
     struct cui_table_build *t = ui->building.table;
     if (!t) return false;
-    cui__table_close_row(ui, t);
-    if (t->row_index > 0) {
-        int line = cui__leaf(ui, 0, CUI_FILL, CUI_PX(1));
-        ui->nodes[line].bg = CUI_C(ui, BORDER_SUBTLE);
-    }
+    cui__table_row_line(ui, t);
     int ri = t->row_index++;
+    int stripe = t->stripe++;
     cui_id rid = cui__hash(&ri, sizeof ri, t->id ^ 0x20Bu);
     cui_interact r = cui__interact(ui, rid, t->selectable ? CUI_IF_FOCUSABLE : 0);
     float hv_v = cui__hover_fade(ui, rid, r.hovered, CUI__T_HIGHLIGHT), *hv = &hv_v;
@@ -13937,7 +13978,7 @@ bool cui_table_row(cui_ctx *ui, bool selected) {
     n->pad[1] = n->pad[3] = 8;
     n->w = CUI_FILL;
     cui_color bg = cui__rgba(0, 0, 0, 0);
-    if (t->striped && (ri & 1)) bg = cui_alpha(CUI_C(ui, FOREGROUND), 0.018f);
+    if (t->striped && (stripe & 1)) bg = cui_alpha(CUI_C(ui, FOREGROUND), 0.018f);
     if (selected) bg = CUI_C(ui, ACCENT_SUBTLE);
     else bg = cui_mix(bg, CUI_C(ui, HOVER), *hv);
     n->bg = bg;
@@ -13955,9 +13996,7 @@ bool cui_table_row(cui_ctx *ui, bool selected) {
     return r.clicked;
 }
 
-void cui_table_cell(cui_ctx *ui) {
-    struct cui_table_build *t = ui->building.table;
-    if (!t || !t->in_row) return;
+static void cui__table_open_cell(cui_ctx *ui, struct cui_table_build *t) {
     if (t->col > 0) cui__close(ui);
     if (t->col >= t->ncols) { t->col++; int c = cui__node_new(ui, 0); cui__open(ui, c); return; }
     const cui_table_column *c = &t->cols[t->col++];
@@ -13969,6 +14008,72 @@ void cui_table_cell(cui_ctx *ui) {
     cn->text_align = (uint8_t)c->align;
     cn->flags |= CUI_NF_CLIP;
     cui__open(ui, cell);
+}
+
+void cui_table_cell(cui_ctx *ui) {
+    struct cui_table_build *t = ui->building.table;
+    if (!t || !t->in_row) return;
+    if (t->held_cell) { t->held_cell = false; return; }
+    cui__table_open_cell(ui, t);
+}
+
+typedef struct { cui_spring t; float hover; bool init; bool rtl; } cui__table_group_state;
+
+/* The fold keys: Right opens and Left closes, as in a tree; right to left the
+ * chevron points the other way, and so do the keys. */
+static bool cui__table_group_keys(cui_ctx *ui, bool open, bool rtl) {
+    if (cui_key_pressed(ui, rtl ? CUI_KEY_LEFT : CUI_KEY_RIGHT)) open = true;
+    if (cui_key_pressed(ui, rtl ? CUI_KEY_RIGHT : CUI_KEY_LEFT)) open = false;
+    return open;
+}
+
+/** A group header row: numbered apart from the data rows (its own counter and
+ * salt), so row numbers and stripes do not depend on how many groups come first. */
+bool cui_table_group_row_ex(cui_ctx *ui, bool *open, const cui_table_group_row_opts *o) {
+    cui_table_group_row_opts d;
+    memset(&d, 0, sizeof d);
+    if (!o) o = &d;
+    struct cui_table_build *t = ui->building.table;
+    if (!t) return false;
+    cui__table_row_line(ui, t);
+    int gi = t->group_index++;
+    t->stripe = 0;
+    cui_id gid = cui__hash(&gi, sizeof gi, t->id ^ 0x6A0Bu);
+    bool disabled = o->disabled || cui_is_disabled(ui);
+    cui_push_disabled(ui, disabled);
+    cui_interact r = cui__interact(ui, gid, CUI_IF_FOCUSABLE);
+    cui_pop_disabled(ui);
+    cui__table_group_state *st = cui_state(ui, gid, sizeof *st);
+    bool was = open ? *open : true, is_open = was;
+    if (open && r.clicked) is_open = !is_open;
+    if (open && r.focus_visible) is_open = cui__table_group_keys(ui, is_open, st->rtl);
+    if (open) *open = is_open;
+    if (!st->init) { st->t.x = is_open ? 1.0f : 0.0f; st->init = true; }
+    cui__spring(ui, &st->t, is_open ? 1.0f : 0.0f, CUI__SPRING_EXPAND);
+    cui__tween(ui, &st->hover, r.hovered ? 1.0f : 0.0f, CUI__T_HIGHLIGHT);
+    int row = cui__node_new(ui, gid);
+    cui_node *n = &ui->nodes[row];
+    n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER;
+    n->min_h = t->compact ? 36 : 44;
+    n->pad[1] = n->pad[3] = 8;
+    n->w = CUI_FILL;
+    /* a band a step above the stripes, never the selected fill */
+    n->bg = cui_mix(cui_alpha(CUI_C(ui, FOREGROUND), 0.035f), CUI_C(ui, ACTIVE), st->hover);
+    if (r.focus_visible) {
+        n->paint = cui__paint_table_focus;
+        n->flags |= CUI_NF_PAINT_AFTER;
+    }
+    cui__mark_interactive(ui, row, disabled ? 0 : CUI_IF_FOCUSABLE);
+    if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
+    cui__open(ui, row);
+    t->in_row = true;
+    t->col = 0;
+    cui__table_open_cell(ui, t);
+    cui_color cc = cui_mix(CUI_C(ui, TEXT_MUTED), CUI_C(ui, FOREGROUND), st->hover);
+    if (disabled) cc = cui_alpha(cc, CUI__DISABLED);
+    cui__rot_chevron(ui, -CUI_PI * 0.5f + cui__clampf(st->t.x, 0, 1) * CUI_PI * 0.5f, 14, cc, &st->rtl);
+    t->held_cell = true;   /* the app's first cell goes on after the chevron */
+    return is_open != was;
 }
 
 void cui_table_cell_text(cui_ctx *ui, const char *text) {
@@ -53382,7 +53487,7 @@ bool cui_board_begin_ex(cui_ctx *ui, const char *id_str, cui_node_view *view, co
         /* no zoom during a resize: its edges follow the pointer's travel from the press, at the press's zoom */
         if (st->mode != BD_RESIZE) cui__nc_wheel(ui, &b->v, cui__bd_scroll_id(b->id));
         /* the keys are not the board's while a popup or a modal it is not in covers it */
-        bool covered = cui__keys_covered(ui) || (ui->prev_modal.id && !cui__layer_in_modal(ui, ui->current_layer, ui->prev_modal.id));
+        bool covered = cui__keys_covered(ui) || (ui->prev_modal.id && !cui__layer_in_modal(ui, ui->current_layer, ui->prev_modal.id, false));
         if (focus_mine && !ui->edit_prev && !covered) cui__bd_keys(ui, b, prev);
     }
     if (st->frame_all && b->v.has_rect) {
@@ -54394,9 +54499,11 @@ static void cui__tooltip_render(cui_ctx *ui) {
 
 /* A dialog the user may move and resize keeps its offset from the centre and
  * its size here; grab is what the pointer is holding (CUI__GRAB_*) and the
- * rest is where the grab began. */
+ * rest is where the grab began. opener is the control that had the focus
+ * when the modal opened, which gets it back when the modal closes. */
 typedef struct {
     cui_spring t; uint64_t opened; bool was_open; int z;
+    cui_id opener;
     float dx, dy, w, h;
     int grab;
     float gx, gy, x0, y0, w0, h0;
@@ -54492,6 +54599,39 @@ static void cui__dialog_grip(cui_ctx *ui, cui__modal_state *st, cui_id id, cui_i
     st->dy = cui__clampf(st->dy, -my, my);
 }
 
+/* Where `id` is in a focus order (the last frame's or this one's so far), or -1. */
+static int cui__focus_index(const cui__focus_entry *order, int count, cui_id id) {
+    for (int i = 0; i < count; i++) if (order[i].id == id) return i;
+    return -1;
+}
+
+/* On the frame a modal closes, give the focus back to the control that had it
+ * when the modal opened, as platform dialogs do. The focus stays where it is
+ * when the app or the user moved it out of the modal, and when the opener is
+ * no longer built. A popover the app closes on the same frame as the modal is
+ * still inside it: its button that closed both has the focus. So is a control
+ * that is no longer built, last frame or this one: the app removed it while the
+ * modal was open (a Save button replaced by a spinner). The focus also
+ * stays when another modal is open and the opener is behind it, as when a
+ * dialog's button closes it and opens the next one: Enter would press that
+ * control through the scrim. That modal is the one built before this one in
+ * this frame, or the one on top in the last frame. */
+static void cui__modal_return_focus(cui_ctx *ui, cui_id modal, cui_id opener) {
+    if (ui->focus) {
+        int i = cui__focus_index(ui->prev_focus_order, ui->prev_focus_count, ui->focus);
+        if (i < 0 && cui__focus_index(ui->focus_order, ui->focus_count, ui->focus) >= 0) return;   /* new, built before the modal */
+        if (i >= 0 && !cui__layer_in_modal(ui, ui->prev_focus_order[i].layer, modal, true)) return;
+    }
+    int at = opener ? cui__focus_index(ui->prev_focus_order, ui->prev_focus_count, opener) : -1;
+    if (at < 0) return;
+    cui_id above = ui->modal.id ? ui->modal.id : (ui->prev_modal.id != modal ? ui->prev_modal.id : 0);
+    if (above && !cui__layer_in_modal(ui, ui->prev_focus_order[at].layer, above, false)) return;
+    /* the opener was most likely built before this, without its ring: draw once more, since
+     * with reduced motion no exit animation asks for that frame */
+    if (ui->focus != opener) cui_request_redraw(ui);
+    ui->focus = opener;
+}
+
 
 static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *open, const char *description, float width,
                              bool persistent, bool close_button, int kind, cui_side side, int grip) {
@@ -54500,7 +54640,9 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
     if (is_open && !st->was_open) {
         st->opened = ui->frame; st->z = 1000 + ++ui->layer_seq;
         st->dx = st->dy = st->w = st->h = 0; st->grab = 0;   /* a dialog opens centred at its own size */
+        st->opener = ui->focus;
     }
+    if (!is_open && st->was_open) cui__modal_return_focus(ui, id, st->opener);
     st->was_open = is_open;
     float target = is_open ? 1.0f : 0.0f;
     if (is_open) {
@@ -82045,6 +82187,542 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
     out->height = s->normal_h;
     out->has_position = s->normal_pos_known;
     Uint32 flags = SDL_GetWindowFlags(s->win);
+    bool maximized = (flags & SDL_WINDOW_MAXIMIZED) || ((flags & SDL_WINDOW_MINIMIZED) && s->was_maximized);
+    out->state = maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
+}
+#elif defined(CUI_PLATFORM_SDL3)
+
+/* ==== src/platform/cui_app_sdl3.c ==== */
+/* SDL3 backend: Wayland, X11, Windows, macOS, and everything else SDL3 runs
+ * on. Select it with -DCUI_PLATFORM=sdl3. Ported from the SDL2 backend; what
+ * SDL3 adds over it:
+ *   - sizes in points on every system. SDL3 reports window sizes in pixels
+ *     on Windows and X11, with the desktop's scale (150%) apart; CUI's points
+ *     are window units divided by that scale, so the UI keeps its size
+ *     (cui__sdl3_units);
+ *   - software drawing at the display's own pixels on high-density displays;
+ *   - the system's light or dark setting, and its changes;
+ *   - redraws while the user drags the window's edge (Windows, macOS);
+ *   - files dropped together arrive in one cui_input_file_drop, where they
+ *     were dropped. */
+#include <SDL3/SDL.h>
+#define SDL_MAIN_HANDLED   /* declarations only: CUI does not take over main */
+#include <SDL3/SDL_main.h>
+
+typedef struct {
+    SDL_Window *win;
+    SDL_GLContext gl;
+    SDL_Cursor *cursors[CUI_CURSOR_COUNT];
+    cui_cursor cursor;
+    /* SDL keeps no normal size and place for a maximized window: noted while it is normal.
+     * The size is in points, the place in the desktop's units. */
+    int normal_x, normal_y, normal_w, normal_h;
+    bool normal_pos_known;
+    bool was_maximized;   /* the state before a minimize, which SDL's restore forgets on X11 */
+    double hold_place_until;   /* after a restore from minimized: keep the window at its normal place */
+    bool resized;              /* a resize that has not been drawn yet */
+    /* files of one drop, handed to CUI together when the drop completes */
+    char **drop;
+    int drop_count, drop_cap;
+    float drop_x, drop_y;
+    bool drop_pos_known;
+} cui__sdl3;
+
+static cui__sdl3 *cui__s3(cui_app *app) { return app->plat; }
+
+double cui__plat_now(void) { return (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency(); }
+const char *cui__plat_name(void) { return "sdl3"; }
+
+/* SDL knows the setting once its video part is running; before that (while the app is
+ * created, cui__plat_init applies it then) it is unknown. */
+int cui__plat_system_dark(void) {
+    if (!SDL_WasInit(SDL_INIT_VIDEO)) return -1;
+    SDL_SystemTheme t = SDL_GetSystemTheme();
+    return t == SDL_SYSTEM_THEME_DARK ? 1 : t == SDL_SYSTEM_THEME_LIGHT ? 0 : -1;
+}
+
+/* Window units per point. On Windows and X11 SDL3 counts window sizes and mouse
+ * positions in pixels and gives the desktop's scale apart (1.5 at 150%); on macOS and
+ * Wayland window units are already points (the pixel density is apart) and this is 1. */
+static float cui__sdl3_units(cui__sdl3 *s) {
+    float density = SDL_GetWindowPixelDensity(s->win);
+    float display = SDL_GetWindowDisplayScale(s->win);
+    float k = density > 0 && display > 0 ? display / density : 1.0f;
+    return k > 0.25f && k < 8 ? k : 1.0f;
+}
+static int cui__sdl3_round(float v) { return (int)(v + (v < 0 ? -0.5f : 0.5f)); }
+
+/* Window units per point as the frame is laid out (cui__plat_metrics): for input
+ * positions and the IME rectangle. Mostly cui__sdl3_units, but a software window
+ * that CUI_SCALE enlarges has fewer points than that gives. */
+static float cui__sdl3_input_units(cui_app *app) {
+    float w, h, scale;
+    int fw, fh, ww, wh;
+    cui__plat_metrics(app, &w, &h, &scale, &fw, &fh);
+    SDL_GetWindowSize(cui__s3(app)->win, &ww, &wh);
+    return w > 0 && ww > 0 ? (float)ww / w : cui__sdl3_units(cui__s3(app));
+}
+
+/* The app's minimum size, given in points, in the window units of the display the
+ * window is on now: set again when it moves to a display of another scale. */
+static void cui__sdl3_min_size(cui_app *app) {
+    cui__sdl3 *s = cui__s3(app);
+    float k = cui__sdl3_units(s);
+    SDL_SetWindowMinimumSize(s->win, cui__sdl3_round((float)app->desc.min_width * k), cui__sdl3_round((float)app->desc.min_height * k));
+}
+
+static void cui__sdl3_set_cursor(void *user, cui_cursor c) {
+    cui__sdl3 *s = cui__s3(user);
+    if (c == s->cursor || (int)c < 0 || c >= CUI_CURSOR_COUNT) return;
+    s->cursor = c;
+    if (s->cursors[c]) SDL_SetCursor(s->cursors[c]);
+}
+static void cui__sdl3_set_clip(void *user, const char *utf8) { (void)user; SDL_SetClipboardText(utf8); }
+static const char *cui__sdl3_get_clip(void *user) {
+    cui_app *app = user;
+    char *t = SDL_GetClipboardText();
+    if (!t) return NULL;
+    cui__app_set_clipboard_cache(app, t);
+    SDL_free(t);
+    return app->clipboard;
+}
+
+/* IME candidate window: CUI calls this every frame a text field has focus, with
+ * the caret rectangle in window points, top-left origin, so the candidate list
+ * opens at the caret instead of at a stale position. */
+static void cui__sdl3_text_input_rect(void *user, cui_rect caret) {
+    cui__sdl3 *s = cui__s3(user);
+    float k = cui__sdl3_input_units(user);
+    SDL_Rect r;
+    r.x = cui__sdl3_round(caret.x * k);
+    r.y = cui__sdl3_round(caret.y * k);
+    r.w = cui__sdl3_round(caret.w * k);
+    r.h = cui__sdl3_round(caret.h * k);
+    if (r.w < 1) r.w = 1;
+    if (r.h < 1) r.h = 1;
+    SDL_SetTextInputArea(s->win, &r, 0);
+    if (!SDL_TextInputActive(s->win)) SDL_StartTextInput(s->win);
+}
+
+/* Wayland tells a window nothing about where it is and lets it choose nothing. */
+static bool cui__sdl3_positions(void) {
+    const char *driver = SDL_GetCurrentVideoDriver();
+    return !driver || strcmp(driver, "wayland") != 0;
+}
+
+/* True when the top edge of a window at x, y of width w is on a display. */
+static bool cui__sdl3_on_screen(int x, int y, int w) {
+    int n = 0;
+    SDL_DisplayID *ids = SDL_GetDisplays(&n);
+    bool on = false;
+    for (int i = 0; ids && i < n && !on; i++) {
+        SDL_Rect r;
+        if (SDL_GetDisplayBounds(ids[i], &r) && x < r.x + r.w && x + w > r.x && y >= r.y && y < r.y + r.h) on = true;
+    }
+    SDL_free(ids);
+    return on;
+}
+
+/* Draws the new size while the system holds the window in a resize loop of its own
+ * (Windows, macOS), where the app's loop does not run: SDL lets an event watch draw
+ * when the window is exposed. Elsewhere it draws a resize one frame early. */
+static bool SDLCALL cui__sdl3_watch(void *user, SDL_Event *e) {
+    cui_app *app = user;
+    cui__sdl3 *s = cui__s3(app);
+    if (e->type < SDL_EVENT_WINDOW_FIRST || e->type > SDL_EVENT_WINDOW_LAST) return true;
+    if (!s || !s->win || e->window.windowID != SDL_GetWindowID(s->win)) return true;
+    if (e->type == SDL_EVENT_WINDOW_RESIZED || e->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) s->resized = true;
+    else if (e->type == SDL_EVENT_WINDOW_EXPOSED && s->resized && !app->in_frame) {
+        s->resized = false;
+        cui_request_redraw(app->ui);
+        cui__app_live_frame(app);
+    }
+    return true;
+}
+
+bool cui__plat_init(cui_app *app) {
+    /* The app ID becomes WM_CLASS (X11) and the app_id (Wayland). SDL3 reads the
+     * hint in SDL_Init; an SDL_APP_ID the user set in the environment wins over it. */
+    if (app->desc.app_id) SDL_SetHint(SDL_HINT_APP_ID, app->desc.app_id);
+    SDL_SetMainReady();
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) return false;
+    cui__sdl3 *s = calloc(1, sizeof *s);
+    if (!s) return false;
+    app->plat = s;
+    SDL_WindowFlags flags = SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
+    if (!app->desc.fixed_size) flags |= SDL_WINDOW_RESIZABLE;
+    const char *env = getenv("CUI_RENDERER");
+    if (app->desc.renderer != CUI_RENDERER_SOFTWARE && !(env && strcmp(env, "software") == 0)) {
+        flags |= SDL_WINDOW_OPENGL;
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
+        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    }
+    const cui_window_placement *pl = app->desc.placement;
+    int left = SDL_WINDOWPOS_CENTERED, top = SDL_WINDOWPOS_CENTERED;
+    if (pl && pl->has_position && cui__sdl3_positions() && cui__sdl3_on_screen(pl->x, pl->y, app->desc.width)) {
+        left = pl->x;
+        top = pl->y;
+        s->normal_x = left;
+        s->normal_y = top;
+        s->normal_pos_known = true;
+    }
+    s->normal_w = app->desc.width;
+    s->normal_h = app->desc.height;
+    for (int attempt = 0; attempt < 2 && !s->win; attempt++) {
+        if (attempt == 1) {
+            if (!(flags & SDL_WINDOW_OPENGL)) break;
+            flags &= ~(SDL_WindowFlags)SDL_WINDOW_OPENGL;
+        }
+        SDL_PropertiesID props = SDL_CreateProperties();
+        SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, app->title);
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, left);
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, top);
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, app->desc.width);
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, app->desc.height);
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, (Sint64)flags);
+        s->win = SDL_CreateWindowWithProperties(props);
+        SDL_DestroyProperties(props);
+    }
+    if (!s->win) { free(s); app->plat = NULL; SDL_Quit(); return false; }
+    /* The size was asked in points; the window wants its display's units (cui__sdl3_units),
+     * known once it exists. Still hidden, so the change is not seen. */
+    float k = cui__sdl3_units(s);
+    if (k != 1.0f) {
+        SDL_SetWindowSize(s->win, cui__sdl3_round((float)app->desc.width * k), cui__sdl3_round((float)app->desc.height * k));
+        if (!s->normal_pos_known) SDL_SetWindowPosition(s->win, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+    }
+    cui__sdl3_min_size(app);
+    SDL_SystemCursor ids[CUI_CURSOR_COUNT] = { SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_POINTER, SDL_SYSTEM_CURSOR_TEXT,
+                                              SDL_SYSTEM_CURSOR_EW_RESIZE, SDL_SYSTEM_CURSOR_NS_RESIZE, SDL_SYSTEM_CURSOR_MOVE,
+                                              SDL_SYSTEM_CURSOR_NOT_ALLOWED };
+    for (int i = 0; i < CUI_CURSOR_COUNT; i++) s->cursors[i] = SDL_CreateSystemCursor(ids[i]);
+    /* Text input stays on while the window is open, not only while a text field has
+     * focus: type-ahead in lists, trees and the file browser, the one-time code input,
+     * the hex editor and the shortcut recorder read typed characters without being a
+     * text field, and SDL delivers no SDL_EVENT_TEXT_INPUT while text input is off.
+     * SDL3 leaves the candidate list to the system unless the app says it draws it
+     * (SDL_HINT_IME_IMPLEMENTED_UI), so no hint is needed for it. */
+    SDL_StartTextInput(s->win);
+    SDL_SetEventEnabled(SDL_EVENT_DROP_FILE, true);
+    SDL_AddEventWatch(cui__sdl3_watch, app);
+    /* the system's setting was unknown while the app was created (CUI_THEME still wins) */
+    if (app->desc.follow_system_theme && !getenv("CUI_THEME")) {
+        int dark = cui__plat_system_dark();
+        if (dark >= 0) cui_set_theme(app->ui, dark ? CUI_THEME_DARK : CUI_THEME_LIGHT);
+    }
+    cui_platform_iface pi;
+    memset(&pi, 0, sizeof pi);
+    pi.user = app;
+    pi.set_cursor = cui__sdl3_set_cursor;
+    pi.set_clipboard = cui__sdl3_set_clip;
+    pi.get_clipboard = cui__sdl3_get_clip;
+    pi.set_text_input_rect = cui__sdl3_text_input_rect;
+    cui_set_platform(app->ui, &pi);
+    return true;
+}
+
+void cui__plat_show(cui_app *app) {
+    cui__sdl3 *s = cui__s3(app);
+    SDL_ShowWindow(s->win);
+    /* X11: SDL learns the frame's size once the window is mapped, and only then places the
+     * content where it was asked to; a maximized window gets its normal place first */
+    const cui_window_placement *pl = app->desc.placement;
+    if (s->normal_pos_known) SDL_SetWindowPosition(s->win, s->normal_x, s->normal_y);
+    else if (cui__sdl3_positions()) {
+        /* the place the system chose, before a maximize hides it until the window is restored */
+        SDL_SyncWindow(s->win);
+        SDL_GetWindowPosition(s->win, &s->normal_x, &s->normal_y);
+        s->normal_pos_known = true;
+    }
+    if (pl && pl->state == CUI_WINDOW_MAXIMIZED) SDL_MaximizeWindow(s->win);
+}
+
+static void cui__sdl3_drop_clear(cui__sdl3 *s) {
+    for (int i = 0; i < s->drop_count; i++) SDL_free(s->drop[i]);
+    s->drop_count = 0;
+    s->drop_pos_known = false;
+}
+
+void cui__plat_shutdown(cui_app *app) {
+    cui__sdl3 *s = cui__s3(app);
+    if (!s) return;
+    SDL_RemoveEventWatch(cui__sdl3_watch, app);
+    cui__sdl3_drop_clear(s);
+    free(s->drop);
+    for (int i = 0; i < CUI_CURSOR_COUNT; i++) if (s->cursors[i]) SDL_DestroyCursor(s->cursors[i]);
+    if (s->gl) SDL_GL_DestroyContext(s->gl);
+    SDL_StopTextInput(s->win);
+    SDL_DestroyWindow(s->win);
+    free(s);
+    app->plat = NULL;
+    SDL_Quit();
+}
+
+bool cui__plat_gl_create(cui_app *app, bool vsync) {
+    cui__sdl3 *s = cui__s3(app);
+    if (!(SDL_GetWindowFlags(s->win) & SDL_WINDOW_OPENGL)) return false;
+    s->gl = SDL_GL_CreateContext(s->win);
+    if (!s->gl) return false;
+    SDL_GL_MakeCurrent(s->win, s->gl);
+    SDL_GL_SetSwapInterval(vsync ? 1 : 0);
+    return true;
+}
+
+void *cui__plat_gl_proc(const char *name) {
+    union { SDL_FunctionPointer fn; void *p; } u;   /* (a cast between function and data pointers is not C99) */
+    u.fn = SDL_GL_GetProcAddress(name);
+    return u.p;
+}
+void cui__plat_gl_swap(cui_app *app) { SDL_GL_SwapWindow(cui__s3(app)->win); }
+
+void cui__plat_present(cui_app *app, const void *bgra, int w, int h, int stride) {
+    cui__sdl3 *s = cui__s3(app);
+    SDL_Surface *dst = SDL_GetWindowSurface(s->win);   /* (at the window's pixel size) */
+    if (!dst) return;
+    SDL_Surface *src = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_ARGB8888, (void *)bgra, stride);
+    if (src) {
+        SDL_SetSurfaceBlendMode(src, SDL_BLENDMODE_NONE);   /* a copy: the window is opaque */
+        SDL_BlitSurface(src, NULL, dst, NULL);
+        SDL_DestroySurface(src);
+    }
+    SDL_UpdateWindowSurface(s->win);
+}
+
+void cui__plat_metrics(cui_app *app, float *w, float *h, float *scale, int *fb_w, int *fb_h) {
+    cui__sdl3 *s = cui__s3(app);
+    int ww, wh, pw, ph;
+    SDL_GetWindowSize(s->win, &ww, &wh);
+    SDL_GetWindowSizeInPixels(s->win, &pw, &ph);
+    float k = cui__sdl3_units(s);
+    float lw = (float)ww / k, lh = (float)wh / k;   /* points */
+    float sc = lw > 0 ? (float)pw / lw : 1.0f;
+    const char *env = getenv("CUI_SCALE");
+    if (env && sc == 1.0f) { float e = (float)atof(env); if (e > 0.25f && e < 8) { sc = e; } }
+    *scale = sc;
+    if (s->gl) {
+        *w = lw;
+        *h = lh;
+        *fb_w = (int)(lw * sc + 0.5f);
+        *fb_h = (int)(lh * sc + 0.5f);
+    } else {   /* the window surface has the window's pixels */
+        *fb_w = pw;
+        *fb_h = ph;
+        *w = (float)pw / sc;
+        *h = (float)ph / sc;
+    }
+}
+
+void cui__plat_set_title(cui_app *app, const char *title) { SDL_SetWindowTitle(cui__s3(app)->win, title); }
+void cui__plat_set_size(cui_app *app, int w, int h) {
+    cui__sdl3 *s = cui__s3(app);
+    float k = cui__sdl3_units(s);
+    SDL_SetWindowSize(s->win, cui__sdl3_round((float)w * k), cui__sdl3_round((float)h * k));
+}
+void *cui__plat_native(cui_app *app) { return cui__s3(app)->win; }
+
+static cui_key cui__sdl3_key(SDL_Keycode k) {
+    if (k >= SDLK_A && k <= SDLK_Z) return (cui_key)(CUI_KEY_A + (k - SDLK_A));
+    if (k >= SDLK_0 && k <= SDLK_9) return (cui_key)(CUI_KEY_0 + (k - SDLK_0));
+    if (k >= SDLK_F1 && k <= SDLK_F12) return (cui_key)(CUI_KEY_F1 + (k - SDLK_F1));
+    switch (k) {
+    case SDLK_TAB: return CUI_KEY_TAB;
+    case SDLK_RETURN: case SDLK_KP_ENTER: return CUI_KEY_ENTER;
+    case SDLK_ESCAPE: return CUI_KEY_ESCAPE;
+    case SDLK_BACKSPACE: return CUI_KEY_BACKSPACE;
+    case SDLK_DELETE: return CUI_KEY_DELETE;
+    case SDLK_SPACE: return CUI_KEY_SPACE;
+    case SDLK_LEFT: return CUI_KEY_LEFT;
+    case SDLK_RIGHT: return CUI_KEY_RIGHT;
+    case SDLK_UP: return CUI_KEY_UP;
+    case SDLK_DOWN: return CUI_KEY_DOWN;
+    case SDLK_HOME: return CUI_KEY_HOME;
+    case SDLK_END: return CUI_KEY_END;
+    case SDLK_PAGEUP: return CUI_KEY_PAGE_UP;
+    case SDLK_PAGEDOWN: return CUI_KEY_PAGE_DOWN;
+    case SDLK_MINUS: return CUI_KEY_MINUS;
+    case SDLK_EQUALS: return CUI_KEY_EQUAL;
+    case SDLK_COMMA: return CUI_KEY_COMMA;
+    case SDLK_PERIOD: return CUI_KEY_PERIOD;
+    case SDLK_SLASH: return CUI_KEY_SLASH;
+    case SDLK_LEFTBRACKET: return CUI_KEY_LEFT_BRACKET;
+    case SDLK_RIGHTBRACKET: return CUI_KEY_RIGHT_BRACKET;
+    case SDLK_SEMICOLON: return CUI_KEY_SEMICOLON;
+    case SDLK_APOSTROPHE: return CUI_KEY_APOSTROPHE;
+    case SDLK_BACKSLASH: return CUI_KEY_BACKSLASH;
+    case SDLK_GRAVE: return CUI_KEY_GRAVE;
+    default: return CUI_KEY_NONE;
+    }
+}
+
+static int cui__sdl3_mods(SDL_Keymod m) {
+    int r = 0;
+    if (m & SDL_KMOD_SHIFT) r |= CUI_MOD_SHIFT;
+    if (m & SDL_KMOD_CTRL) r |= CUI_MOD_CTRL;
+    if (m & SDL_KMOD_ALT) r |= CUI_MOD_ALT;
+    if (m & SDL_KMOD_GUI) r |= CUI_MOD_SUPER;
+    return r;
+}
+
+static void cui__sdl3_drop_add(cui__sdl3 *s, const char *path) {
+    if (!path) return;
+    if (s->drop_count == s->drop_cap) {
+        int cap = s->drop_cap ? s->drop_cap * 2 : 8;
+        char **grown = realloc(s->drop, (size_t)cap * sizeof *grown);
+        if (!grown) return;
+        s->drop = grown;
+        s->drop_cap = cap;
+    }
+    char *copy = SDL_strdup(path);   /* SDL's string lives until the next event */
+    if (copy) s->drop[s->drop_count++] = copy;
+}
+
+static void cui__sdl3_drop_flush(cui_app *app) {
+    cui__sdl3 *s = cui__s3(app);
+    if (s->drop_count) {
+        float x = s->drop_x, y = s->drop_y;
+        if (!s->drop_pos_known) SDL_GetMouseState(&x, &y);   /* systems that report no drop position */
+        float k = cui__sdl3_input_units(app);
+        cui_input_file_drop(app->ui, (const char *const *)s->drop, s->drop_count, x / k, y / k);
+    }
+    cui__sdl3_drop_clear(s);
+}
+
+static void cui__sdl3_event(cui_app *app, SDL_Event *e) {
+    cui_ctx *ui = app->ui;
+    cui__sdl3 *s = cui__s3(app);
+    float k = cui__sdl3_input_units(app);
+    if (e->type >= SDL_EVENT_WINDOW_FIRST && e->type <= SDL_EVENT_WINDOW_LAST) {
+        if (e->type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) app->running = false;
+        else if (e->type == SDL_EVENT_WINDOW_MOUSE_LEAVE) cui_input_mouse_leave(ui);
+        else if (e->type == SDL_EVENT_WINDOW_FOCUS_GAINED) cui_input_focus(ui, true);
+        else if (e->type == SDL_EVENT_WINDOW_FOCUS_LOST) cui_input_focus(ui, false);
+        else if (e->type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED) cui__sdl3_min_size(app);
+        cui_request_redraw(ui);
+        return;
+    }
+    switch (e->type) {
+    case SDL_EVENT_QUIT: app->running = false; break;
+    case SDL_EVENT_SYSTEM_THEME_CHANGED:
+        if (app->desc.follow_system_theme) {
+            int dark = cui__plat_system_dark();
+            if (dark >= 0) cui_set_theme(ui, dark ? CUI_THEME_DARK : CUI_THEME_LIGHT);
+        }
+        break;
+    case SDL_EVENT_MOUSE_MOTION: cui_input_mouse_move(ui, e->motion.x / k, e->motion.y / k); break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
+        cui_mouse_button b = e->button.button == SDL_BUTTON_LEFT ? CUI_MOUSE_LEFT : e->button.button == SDL_BUTTON_RIGHT ? CUI_MOUSE_RIGHT : CUI_MOUSE_MIDDLE;
+        cui_input_mouse_move(ui, e->button.x / k, e->button.y / k);
+        cui_input_mouse_button(ui, b, e->type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+        break;
+    }
+    case SDL_EVENT_MOUSE_WHEEL: cui_input_scroll(ui, -e->wheel.x, e->wheel.y); break;
+    case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
+        cui_key key = cui__sdl3_key(e->key.key);
+        cui_input_key(ui, key, e->type == SDL_EVENT_KEY_DOWN, cui__sdl3_mods(e->key.mod));
+        break;
+    }
+    case SDL_EVENT_TEXT_INPUT: cui_input_text(ui, e->text.text); break;
+    case SDL_EVENT_DROP_BEGIN: cui__sdl3_drop_clear(s); break;
+    case SDL_EVENT_DROP_POSITION:
+        s->drop_x = e->drop.x;
+        s->drop_y = e->drop.y;
+        s->drop_pos_known = true;
+        break;
+    case SDL_EVENT_DROP_FILE:
+        if (e->drop.x != 0 || e->drop.y != 0) {
+            s->drop_x = e->drop.x;
+            s->drop_y = e->drop.y;
+            s->drop_pos_known = true;
+        }
+        cui__sdl3_drop_add(s, e->drop.data);
+        break;
+    case SDL_EVENT_DROP_COMPLETE: cui__sdl3_drop_flush(app); break;
+    default: break;
+    }
+}
+
+void cui__plat_wait(cui_app *app, double timeout) {
+    SDL_Event e;
+    if (timeout != 0) {
+        Sint32 ms = timeout < 0 ? -1 : (Sint32)(timeout * 1000.0 + 0.5);
+        if (ms < 0 ? SDL_WaitEvent(&e) : SDL_WaitEventTimeout(&e, ms)) cui__sdl3_event(app, &e);
+    }
+    while (SDL_PollEvent(&e)) cui__sdl3_event(app, &e);
+    /* after the whole batch, so a state change that came with a resize is already seen */
+    cui__sdl3 *s = cui__s3(app);
+    s->resized = false;   /* the frame that follows draws it */
+    SDL_WindowFlags flags = SDL_GetWindowFlags(s->win);
+    if (!(flags & SDL_WINDOW_MINIMIZED)) s->was_maximized = (flags & SDL_WINDOW_MAXIMIZED) != 0;
+    if (!(flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_HIDDEN))) {
+        int ww, wh;
+        float k = cui__sdl3_units(s);
+        SDL_GetWindowSize(s->win, &ww, &wh);
+        s->normal_w = cui__sdl3_round((float)ww / k);
+        s->normal_h = cui__sdl3_round((float)wh / k);
+        if (s->hold_place_until > cui__plat_now()) {
+            /* SDL 3 on KWin X11 puts a window it restores from minimized a title bar lower */
+            int x, y;
+            SDL_GetWindowPosition(s->win, &x, &y);
+            if (x != s->normal_x || y != s->normal_y) SDL_SetWindowPosition(s->win, s->normal_x, s->normal_y);
+        } else if (cui__sdl3_positions()) {
+            SDL_GetWindowPosition(s->win, &s->normal_x, &s->normal_y);
+            s->normal_pos_known = true;
+        }
+    }
+}
+
+bool cui__plat_present_part(cui_app *app, const void *bgra, int w, int h, int stride, int x, int y, int pw, int ph) {
+    (void)app; (void)bgra; (void)w; (void)h; (void)stride; (void)x; (void)y; (void)pw; (void)ph;
+    return false;   /* the whole buffer is shown each time */
+}
+double cui__plat_refresh_hz(cui_app *app) {
+    const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(cui__s3(app)->win));
+    return m ? m->refresh_rate : 0;
+}
+
+void cui__plat_gl_release(cui_app *app) { (void)app; }   /* not used: these keep OpenGL */
+
+void cui__plat_maximize(cui_app *app) {
+    cui__sdl3 *s = cui__s3(app);
+    if (!s || !s->win) return;
+    SDL_MaximizeWindow(s->win);
+    s->was_maximized = true;   /* also for a minimize before the next frame confirms it */
+}
+
+void cui__plat_minimize(cui_app *app) { SDL_MinimizeWindow(cui__s3(app)->win); }
+
+void cui__plat_restore(cui_app *app) {
+    cui__sdl3 *s = cui__s3(app);
+    bool minimized = (SDL_GetWindowFlags(s->win) & SDL_WINDOW_MINIMIZED) != 0;
+    SDL_RestoreWindow(s->win);
+    if (!minimized) s->was_maximized = false;   /* normal now, also for a minimize before the next frame */
+    if (minimized && s->was_maximized) SDL_MaximizeWindow(s->win);
+    else if (minimized && s->normal_pos_known && cui__sdl3_positions()) s->hold_place_until = cui__plat_now() + 0.5;
+}
+
+cui_window_state cui__plat_window_state(cui_app *app) {
+    SDL_WindowFlags flags = SDL_GetWindowFlags(cui__s3(app)->win);
+    return (flags & SDL_WINDOW_MINIMIZED) ? CUI_WINDOW_MINIMIZED : (flags & SDL_WINDOW_MAXIMIZED) ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
+}
+
+void cui__plat_set_position(cui_app *app, int x, int y) {
+    cui__sdl3 *s = cui__s3(app);
+    if (!cui__sdl3_positions()) return;
+    s->hold_place_until = 0;   /* the new place replaces the one a restore holds */
+    SDL_SetWindowPosition(s->win, x, y);
+}
+
+void cui__plat_placement(cui_app *app, cui_window_placement *out) {
+    cui__sdl3 *s = cui__s3(app);
+    out->x = s->normal_x;
+    out->y = s->normal_y;
+    out->width = s->normal_w;
+    out->height = s->normal_h;
+    out->has_position = s->normal_pos_known;
+    SDL_WindowFlags flags = SDL_GetWindowFlags(s->win);
     bool maximized = (flags & SDL_WINDOW_MAXIMIZED) || ((flags & SDL_WINDOW_MINIMIZED) && s->was_maximized);
     out->state = maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
 }

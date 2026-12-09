@@ -54,6 +54,7 @@ uses GallerySelectionContract as SelectionContract;
 uses GallerySkeletonContract as SkeletonContract;
 uses GallerySourceToolsContract as SourceToolsContract;
 uses GalleryTableContract as TableContract;
+uses GalleryTableGroupContract as TableGroupContract;
 uses GalleryTextAreaContract as TextAreaContract;
 uses GalleryTextFieldContract as TextFieldContract;
 uses GalleryTimePickersContract as TimePickersContract;
@@ -277,6 +278,7 @@ begin
   CompletionContract.Verify(Renderer, Capture);
   ReaderContract.Verify(Renderer, Capture);
   TreemapContract.Verify(Renderer);
+  TableGroupContract.Verify(Renderer);
   DisclosureContract.Verify(Renderer, Capture);
   DisclosureFeedbackContract.Verify(Renderer, Capture);
   FeedbackContract.Verify(Renderer, Capture);

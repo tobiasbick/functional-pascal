@@ -5,7 +5,6 @@ int fpas_cui_speed_dial(cui_ctx *ui, const char *id, const char *const *labels,
     const char *const *icons, int count, const char *icon, const char *tooltip,
     int placement, int enabled, int focus, int *nodes, int *open) {
     if (count < 1 || count > 16) return -1;
-    if (ui->disabled_n > 30) return -2;
     const cui_id key = cui_make_id(ui, id);
     const cui_id actions_key = key ^ 0xA0u;
     cui_speed_action actions[16];

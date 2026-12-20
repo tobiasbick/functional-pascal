@@ -255,7 +255,7 @@ Routines by line — Open:85 VerifyDesktop:99 VerifyDrawer:181 VerifySnapshotRee
 | ID | Input cues in source order | Source assertion or failure condition | Status |
 | --- | --- | --- | --- |
 | PublishedGallery.102 | — | Gallery did not present. | [Linux evidence](../support/journeys.fpas), Windows pending |
-| PublishedGallery.103 | — | Unexpected renderer. | Partial [Probe](../window.fpas). Software window. |
+| PublishedGallery.103 | — | Unexpected renderer. | Partial [Probe](../window.fpas). The test window must use the [requested renderer](../../docs/verification.md#choose-a-window-renderer). |
 | PublishedGallery.104 | — | Overview is the initial page. | Linux [Edit](../support/journeys.fpas). Overview renders the palette on startup. |
 | PublishedGallery.105 | — | The gallery brand is missing. | Linux [Overview](../support/interaction.fpas) checks the brand and places the accent row below the theme selector. |
 | PublishedGallery.113 | — | All gallery destinations should be present. | [Linux evidence](../support/interaction.fpas), Windows pending |

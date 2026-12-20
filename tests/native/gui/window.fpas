@@ -51,7 +51,7 @@ function Update(Model: string; Message: Change): Transition;
 begin
   case Message of
     when Change.Click:
-      if Model = 'ready' then
+      if Model = 'interactive' then
         return Transition(Model := 'clicked');
       end if;
     when Change.Size(const Value: Events.Viewport):
@@ -61,7 +61,11 @@ begin
         return Transition(Model := 'resized');
       end if;
     when Change.Focus(const Active: boolean):
-      if (Model = 'resized') and not Active then
+      if (Model = 'ready') and not Active then
+        return Transition(Model := 'paused');
+      elsif (Model = 'paused') and Active then
+        return Transition(Model := 'interactive');
+      elsif (Model = 'resized') and not Active then
         return Transition(Model := 'lost');
       elsif (Model = 'lost') and Active then
         return Transition(Model := 'restored');
@@ -79,7 +83,10 @@ end function;
 
 function Describe(Model: string): Views.View of Change;
 begin
-  return Views.View.Scope('form', Views.View.Button('go', 'Go', Change.Click, Model = 'ready'));
+  return Views.View.Scope(
+    'form',
+    Views.View.Button('go', 'Go', Change.Click, Model = 'interactive')
+  );
 end function;
 
 procedure Notify(Model: string; Request: Mvu.HostRequest of boolean);
@@ -89,7 +96,7 @@ end procedure;
 // Exercise the same scoped button without sending any OS input.
 function Click(var Host: Driver.Driver): Driver.Snapshot of Change;
 begin
-  const Tree: Views.View of Change := Describe('ready');
+  const Tree: Views.View of Change := Describe('interactive');
   const First: Driver.Snapshot of Change := Driver.Step(var Host, Tree, [], 0.016);
   const Area: Driver.Bounds := Driver.Find(First, 'form/go').Unwrap().Area;
   discard Driver.Step(var Host, Tree, [Driver.Input.MoveTo(Area.X + 4.0, Area.Y + 4.0)], 0.016);
@@ -168,7 +175,9 @@ begin
     [
       Window.Scenario(
         Name := 'subscriptions', Width := 480, Height := 320, Steps := [
-          Step(Expect := 'ready', Target := 'form/go', Send := Action.Click),
+          Step(Expect := 'ready', Send := Action.Blur),
+          Step(Expect := 'paused', Send := Action.Restore),
+          Step(Expect := 'interactive', Target := 'form/go', Send := Action.Click),
           Step(Expect := 'clicked', Send := Action.Resize(512, 320)),
           Step(Expect := 'resized', Send := Action.Blur),
           Step(Expect := 'lost', Send := Action.Restore),

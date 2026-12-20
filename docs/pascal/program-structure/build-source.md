@@ -12,8 +12,10 @@ See the [native compiler guide](native-compiler.md) for the target and runtime r
 
 ## Third-party builds
 
-- [cmake/cui.cmake](../../../cmake/cui.cmake) Builds the vendored CUI source as a shared library with the Win32 or X11 backend.
-  The [inspection adapter](../../../src/bootstrap/gui/inspection.c) includes the unchanged amalgamation and exports the test snapshot reader.
+- [cmake/cui.cmake](../../../cmake/cui.cmake) Selects the [CUI backend and renderers](cui-build.md) for the shared library.
+  The [library source](../../../src/bootstrap/gui/library.c) includes the unchanged amalgamation and the FPAS adapters.
+  These adapters provide [layout inspection](../../../src/bootstrap/gui/inspection.c),
+  [renderer identification](../../../src/bootstrap/gui/renderer.c) and [OpenGL drawing](../../../src/bootstrap/gui/opengl.c).
 
 ## Compiler and SDK publication
 

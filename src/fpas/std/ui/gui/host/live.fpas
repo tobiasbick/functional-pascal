@@ -6,6 +6,7 @@ uses Std.Interop.C as C;
 uses Std.Ui.Gui.Events as Events;
 uses Std.Ui.Gui.Host.Cui as Raw;
 uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Host.Renderers as Renderers;
 uses Std.Ui.Gui.Navigation.Native as Nav;
 uses Std.Ui.Gui.Rendering.Frame as Render;
 uses Std.Ui.Gui.Rendering.Widgets as Widgets;
@@ -18,8 +19,6 @@ procedure EndFrame(Ui: Raw.Context) external Cui name 'cui_end_frame';
 function Scale(Ui: Raw.Context): float32 external Cui name 'cui_dpi_scale';
 
 function Backend(Window: Raw.App): cpointer of C.Char external Cui name 'cui_app_backend';
-
-function Software(Window: Raw.App): boolean external Cui name 'cui_app_is_software';
 
 function Redraw(Ui: Raw.Context): boolean external Cui name 'cui_needs_redraw';
 
@@ -42,6 +41,7 @@ begin
   EndFrame(Ui);
   const Size: Nav.Vector := Nav.Viewport(Ui);
   const Owner: uint32 := Focus(Ui);
+  const Mode: Events.Renderer := Renderers.Active(Window);
   var Controls: array of Events.LaidOut := [];
   for Item: Widgets.Submission in Items do
     const Area: Nav.Rect := Rect(Ui, Item.NativeId);
@@ -55,7 +55,8 @@ begin
 
   return Events.Completed(
     Number := Number, Size := Events.Viewport(Width := Size.X, Height := Size.Y),
-    Scale := Scale(Ui), Backend := C.CopyText(Backend(Window)), Software := Software(Window),
+    Scale := Scale(Ui), Backend := C.CopyText(Backend(Window)), Renderer := Mode,
+    Software := Mode = Events.Renderer.Software,
     Focused := Raw.WindowFocused(Ui), Redraw := Redraw(Ui), Wakeup := Wakeup(Ui),
     Controls := Controls
   );

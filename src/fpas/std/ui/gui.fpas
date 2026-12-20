@@ -13,6 +13,7 @@ uses Std.Ui.Gui.Host.Cui as Raw;
 uses Std.Ui.Gui.Host.Editors as Editors;
 uses Std.Ui.Gui.Host.EventState as EventState;
 uses Std.Ui.Gui.Host.Live as Live;
+uses Std.Ui.Gui.Host.Renderers as Renderers;
 uses Std.Ui.Gui.Navigation.Native as Navigation;
 uses Std.Ui.Gui.Rendering.Frame as Render;
 uses Std.Ui.Gui.Rendering.Widgets as Widgets;
@@ -22,10 +23,15 @@ uses Std.Ui.Mvu.Runner as Runner;
 
 library Cui 'cui';
 
+// Select the window renderer. Only Automatic permits CUI to fall back.
+public type Renderer = Events.Renderer;
+
 // Settings for a resizable desktop window and its deferred jobs.
 public type Options = record
   // Window title as plain text.
   public Title: string;
+  // Require this renderer for the window. Automatic lets CUI decide.
+  public Renderer: Events.Renderer := Events.Renderer.Automatic;
   // Replace the Windows caption with a TitleBar view. Other platforms keep the system frame.
   public CustomTitleBar: boolean := false;
   // Load a system font for Chinese, Japanese and Korean text at startup.
@@ -50,6 +56,8 @@ end record;
 public type RunError = error
   InvalidTitle = 'The window title cannot contain a NUL character';
   WindowUnavailable = 'Could not open a CUI desktop window';
+  // The SDK lacks the requested renderer or CUI selected a different one.
+  RendererUnavailable = 'The requested window renderer is unavailable';
   // Reason describes why the host could not draw the current view.
   RenderFailed(Reason: string) = 'Could not render the desktop view';
   // Id is the supplied timer name, which can be empty.
@@ -60,6 +68,13 @@ public type RunError = error
   // Cause carries the original clock error.
   ClockFailed(Cause: Time.IoError) = 'Could not read the monotonic clock for window timers';
 end error;
+
+// Return whether this SDK includes Choice. A display and driver are still required.
+public function HasRenderer(Choice: Renderer): boolean;
+ensures (Built: boolean): Built or (Choice in [Renderer.Direct3D12, Renderer.Vulkan]);
+begin
+  return Renderers.Request(Choice) is Some(_);
+end function;
 
 function Advance of (TModel, TMsg, THost)(
   var Work: Runner.Runner of TMsg;
@@ -334,12 +349,18 @@ ensures (Outcome: result of (boolean, RunError)): not (Outcome is Ok(false));
     end function;
 
   begin
+    const Mode: option of Raw.Renderer := Renderers.Request(Settings.Renderer);
+    if Mode is None then
+      return Error(RunError.RendererUnavailable);
+    end if;
+
     using const Title: C.Block of C.Char := C.TextBlock(Settings.Title);
     using const Native: C.Block of Raw.AppOptions := C.Allocate(1);
     Native.Store(
       0, Raw.AppOptions(
         Title := Title.Address(), Width := Settings.Width, Height := Settings.Height,
         MinWidth := Settings.MinWidth, MinHeight := Settings.MinHeight,
+        RenderMode := Mode.Unwrap(),
         CustomTitleBar := Settings.CustomTitleBar and (Process.Platform() = 'windows'),
         LoadSystemCjk := Settings.LoadSystemCjk
       )
@@ -348,6 +369,13 @@ ensures (Outcome: result of (boolean, RunError)): not (Outcome is Ok(false));
       when None:
         return Error(RunError.WindowUnavailable);
       when Some(const Window: Raw.App):
+        if (Settings.Renderer <> Renderer.Automatic)
+          and (Renderers.Active(Window) <> Settings.Renderer)
+        then
+          Raw.Close(Window);
+          return Error(RunError.RendererUnavailable);
+        end if;
+
         const Outcome: result of (boolean, RunError) := Serve(Window);
         Raw.Close(Window);
         return Outcome;

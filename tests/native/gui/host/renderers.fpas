@@ -1,0 +1,107 @@
+// [Documentation](../../../../docs/pascal/std/ui/gui/renderer-tests.md)
+
+unit Tests.Native.Gui.Host.Renderers;
+
+uses Std.Io.Fs as Fs;
+uses Std.Io.Fs.File as File;
+uses Std.Process as Process;
+uses Std.Process.Child as Child;
+uses Std.Test as Test;
+uses Std.Test.Assert as Assert;
+uses Std.Text.Utf8 as Utf8;
+
+uses Tests.Fpas.Compiler.Conformance.Harness as Harness;
+uses Tests.Native.Ffi.Foreign as Foreign;
+
+function Setting(Name: string): string;
+begin
+  case Process.Environment(Name) of
+    when Ok(const Value: string):
+      return Value;
+    when Error(Fs.IoError.NotFound):
+      return '';
+    when Error(_):
+      panic('Cannot read ' + Name);
+  end case;
+end function;
+
+procedure Build(Directory: string; Name: string);
+begin
+  const Source: string := Harness.Join(Harness.Repository(), 'tests/native/gui/' + Name + '.fpas');
+  const Compiled: Harness.Execution := Harness.CompilerWithTimeout(
+    Directory, ['build', '--', Source, Name + '.exe'], 0, 180000
+  );
+  Harness.ExpectText(Compiled.Diagnostic, []);
+end procedure;
+
+@Test.Fact
+@Test.TimeLimit(480000)
+procedure ChecksDesktopRendererSelection();
+begin
+  using const Work: Harness.Scratch := Harness.NewScratch();
+  const Root: string := Harness.Repository();
+  const Library: string := Foreign.LibraryFileName('cui');
+  discard File.Copy(
+    Harness.Join(Root, 'bin/' + Library), Harness.Join(Work.Directory, Library)
+  ).Unwrap();
+  Build(Work.Directory, 'rendererprobe');
+
+  // Reject the other platform's renderer before CUI can open a window or fall back.
+  const Windows: boolean := Process.Platform() = 'windows';
+  const Missing: string := if Windows then
+    'vulkan'
+  else
+    'd3d12'
+  end if;
+  const Environment: dict of string to string := if Windows then
+    [:]
+  else
+    ['LD_LIBRARY_PATH': Work.Directory]
+  end if;
+  const Clear: array of string := ['CUI_RENDERER', 'CUI_SCREENSHOT', 'CUI_SCREENSHOT_FRAMES'];
+  discard Harness.RunWithEnv(
+    Work.Directory, 'rendererprobe.exe', [Missing], Environment,
+    Clear + ['DISPLAY', 'WAYLAND_DISPLAY'], 3, 'unavailable=' + Missing + #10
+  );
+
+  // A display is optional for the suite. A requested live check must always run.
+  const Mode: string := Setting('FPAS_TEST_GUI_RENDERER');
+  const Backend: string := Setting('FPAS_TEST_GUI_BACKEND');
+  if Mode = '' then
+    Assert.Equal('', Backend);
+    return;
+  end if;
+
+  const Live: Child.RunOutput := Child.RunWithOptions(
+    Harness.Join(Work.Directory, 'rendererprobe.exe'), [Mode, Backend],
+    Child.StartOptions(
+      WorkingDirectory := Work.Directory, Environment := Environment, UnsetEnvironment := Clear
+    ),
+    Child.RunLimits(TimeoutMs := 30000)
+  ).Unwrap();
+  const Output: string := Utf8.Decode(Live.Stdout).Unwrap();
+  if Live.Status <> Child.ExitStatus.Exited(0) then
+    Assert.Fail(
+      'Renderer probe failed for ' + Mode + #10 + Output + Utf8.Decode(Live.Stderr).Unwrap()
+    );
+  end if;
+
+  Assert.ContainsText('backend=' + Backend, Output);
+  Assert.ContainsText(' renderer=', Output);
+
+  if Mode = 'opengl' then
+    Build(Work.Directory, 'opengl');
+    discard Harness.RunWithEnv(
+      Work.Directory, 'opengl.exe', [], Environment, Clear, 0, 'PASS OpenGL images' + #10
+    );
+    var Software: dict of string to string := Environment;
+    Software['CUI_RENDERER'] := 'software';
+    discard Harness.RunWithEnv(
+      Work.Directory, 'opengl.exe', ['unavailable'], Software,
+      ['CUI_SCREENSHOT', 'CUI_SCREENSHOT_FRAMES'], 0, 'PASS OpenGL unavailable' + #10
+    );
+  end if;
+end procedure;
+
+end unit;
+

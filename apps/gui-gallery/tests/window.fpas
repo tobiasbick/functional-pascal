@@ -38,13 +38,16 @@ begin
   Evidence.Scenario(Label);
   case Name of
     when 'desktop':
-      Assert.Equal(1240.0, Gui.RunWindow(Host.Settings('Desktop', 1240, 820), Journeys.Edit));
+      Assert.Equal(
+        1240.0,
+        Gui.RunWindow(Frames.WindowSettings('Desktop', 1240, 820), Journeys.Edit)
+      );
     when 'drawer':
-      Assert.Equal(740.0, Gui.RunWindow(Host.Settings('Drawer', 740, 820), Journeys.Edit));
+      Assert.Equal(740.0, Gui.RunWindow(Frames.WindowSettings('Drawer', 740, 820), Journeys.Edit));
     when 'browse':
       Assert.Equal(
         Model.Overlay.Closed,
-        Gui.RunWindow(Host.Settings('Browse', 1080, 900), Journeys.Browse)
+        Gui.RunWindow(Frames.WindowSettings('Browse', 1080, 900), Journeys.Browse)
       );
     when 'selection':
       Selection.RemoveOneLanguage();
@@ -70,7 +73,7 @@ end procedure;
 begin
   const Args: array of string := Process.Arguments();
   if Args = ['probe'] then
-    const Scale: float32 := Gui.RunWindow(Host.Settings('Probe', 740, 820), Probe);
+    const Scale: float32 := Gui.RunWindow(Frames.WindowSettings('Probe', 740, 820), Probe);
     Console.WriteLn(Format.Float32(Scale, Format.RealStyle.RoundTrip));
     return;
   end if;

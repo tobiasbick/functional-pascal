@@ -12,7 +12,7 @@ Use `Gui.RunWithSubscriptions` to select
 - `Initial` is the first model. `Update` receives GUI messages and job replies.
 - `Describe` builds an immutable view from each committed model.
 - `Notify` observes host requests after the model changes.
-- `Options` sets the title, initial size, mailbox capacity, and active job limit.
+- `Options` sets the title, initial size, [renderer](renderers.md), mailbox capacity and active job limit.
   `MinWidth` and `MinHeight` set the window's minimum size in logical points.
   `ContentPadding` sets the view inset. Use `None` to draw directly in the CUI root.
   On Windows, enable `CustomTitleBar` only with a [TitleBar](widgets/titlebar.md) at the top of the view.

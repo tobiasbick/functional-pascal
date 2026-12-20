@@ -33,14 +33,23 @@ end procedure;
 
 procedure Verify(Mode: string; var S: Runner.Session; var Total: Report.Counts);
 begin
-  const Backend: string := if Process.Platform() = 'windows' then
-    'Win32'
-  else
-    'X11'
-  end if;
   Report.Note(S.Root, 'mode=' + Mode + ' os=' + Process.Platform() + ' backend=headless');
   if Mode in ['stress', 'full'] then
-    Report.Line(S.Root, 'window backend=' + Backend + ' renderer=software');
+    const Requested: string := case Process.Environment('CUI_RENDERER') of
+      when Ok(const Value: string): Value;
+      when Error(_): '';
+    end case;
+    if Requested <> '' then
+      if not (Requested in ['software', 'opengl', 'd3d12', 'vulkan']) then
+        Report.Note(S.Root, 'Set CUI_RENDERER to software, opengl, d3d12 or vulkan.');
+        Process.SetExitCode(2);
+        return;
+      end if;
+
+      S.Renderer := Requested;
+    end if;
+
+    Report.Note(S.Root, 'window renderer=' + S.Renderer);
   end if;
 
   Report.Line(S.Root, 'contracts=tests/inventory/README.md + phase-4.md CLR=3a9e43eb6');
@@ -84,15 +93,8 @@ begin
     end if;
   end if;
 
-  Report.Note(
-    S.Root,
-    'blocked: SDK RunWindow requires software, OS input injection is unavailable'
-  );
-  Total.Blocked := Total.Blocked + 2;
-  if Process.Platform() = 'linux' then
-    Report.Line(S.Root, 'skipped: Wayland requires a separate backend run');
-    Total.Skipped := Total.Skipped + 1;
-  end if;
+  Report.Note(S.Root, 'blocked: the gallery driver cannot inject OS input');
+  Total.Blocked := Total.Blocked + 1;
 
   if Mode = 'full' then
     Total.ClrOnly := 2;
@@ -102,7 +104,7 @@ begin
   end if;
 
   if not Runner.Available(S, 'probe') then
-    Report.Note(S.Root, 'blocked: software window at scale 1 unavailable');
+    Report.Note(S.Root, 'blocked: ' + S.Renderer + ' window at scale 1 unavailable');
     Total.Blocked := Total.Blocked + 1;
     Process.SetExitCode(2);
     return;
@@ -113,7 +115,7 @@ begin
     return;
   end if;
   const Video: boolean := Runner.Available(S, 'ffmpeg');
-  discard Runner.Windows(S, 'software', [], var Total);
+  discard Runner.Windows(S, S.Renderer, [], var Total);
   S.Scale := '1.25';
   if Runner.Available(S, 'probe') then
     discard Runner.Windows(S, 'high-dpi', [], var Total);

@@ -2,7 +2,9 @@
 
 unit Tests.Support.Host;
 
+uses Std.Process as Process;
 uses Std.Test.Gui as Gui;
+uses Std.Ui.Gui as Desktop;
 
 uses App.Host as AppHost;
 uses App.State as Model;
@@ -14,6 +16,33 @@ public type Presentation = record
   public Shot: Gui.Snapshot of Model.Message;
   public After: Model.State;
 end record;
+
+// Use the gallery layout for Title and its logical Width and Height.
+// Require the named CUI renderer for a window test. Use software by default.
+public function WindowSettings(Title: string; Width: int32; Height: int32): Desktop.Options;
+requires (Width >= 720) and (Height >= 480);
+ensures (Settings: Desktop.Options): Settings.Renderer <> Desktop.Renderer.Automatic;
+begin
+  const Name: string := case Process.Environment('CUI_RENDERER') of
+    when Ok(const Value: string): Value;
+    when Error(_): '';
+  end case;
+  var Settings: Desktop.Options := AppHost.Settings(Title, Width, Height);
+  case Name of
+    when '', 'software':
+      Settings.Renderer := Desktop.Renderer.Software;
+    when 'opengl':
+      Settings.Renderer := Desktop.Renderer.OpenGl;
+    when 'd3d12':
+      Settings.Renderer := Desktop.Renderer.Direct3D12;
+    when 'vulkan':
+      Settings.Renderer := Desktop.Renderer.Vulkan;
+    else
+      panic('Set CUI_RENDERER to software, opengl, d3d12 or vulkan.');
+  end case;
+
+  return Settings;
+end function;
 
 // Present the application tree and dispatch every message in order.
 public function Present(

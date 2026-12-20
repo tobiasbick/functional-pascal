@@ -9,6 +9,7 @@ uses Std.Ui.Gui as Gui;
 uses Std.Ui.Gui.Events as Signals;
 uses Std.Ui.Gui.Host.Cui as Raw;
 uses Std.Ui.Gui.Host.Editors as Editors;
+uses Std.Ui.Gui.Host.Renderers as Renderers;
 uses Std.Ui.Gui.Navigation.Native as Nav;
 uses Std.Ui.Gui.Rendering.Frame as Frame;
 uses Std.Ui.Gui.Rendering.Widgets as Widgets;
@@ -78,8 +79,6 @@ procedure ResizeWindow(
 ) external Cui name 'cui_app_set_size';
 
 function Scale(Ui: Raw.Context): float32 external Cui name 'cui_dpi_scale';
-
-function Software(Window: Raw.App): boolean external Cui name 'cui_app_is_software';
 
 procedure BeginFrame(Ui: Raw.Context; Seconds: float32) external Cui name 'cui_begin_frame';
 
@@ -190,11 +189,22 @@ begin
   return Evidence;
 end function;
 
-// Run Exercise on the calling thread in a real software window with the given
-// Settings. Return its copied evidence after releasing the editors and window.
+// Run Exercise on the calling thread in a real window. Automatic uses software
+// for deterministic tests. Other Settings.Renderer choices must match exactly.
+// Return the copied evidence after releasing the editors and window.
 public function RunWindow of T(Settings: Gui.Options; Exercise: function(var Host: Driver): T): T;
 requires (Settings.Width > 0) and (Settings.Height > 0) and Editors.ValidText(Settings.Title);
 begin
+  const Choice: Gui.Renderer := if Settings.Renderer = Gui.Renderer.Automatic then
+    Gui.Renderer.Software
+  else
+    Settings.Renderer
+  end if;
+  const Mode: option of Raw.Renderer := Renderers.Request(Choice);
+  if Mode is None then
+    panic('This SDK does not include the requested GUI test renderer.');
+  end if;
+
   using const Title: C.Block of C.Char := C.TextBlock(Settings.Title);
   using const Options: C.Block of Raw.AppOptions := C.Allocate(1);
   Options.Store(
@@ -202,17 +212,17 @@ begin
       Title := Title.Address(), Width := Settings.Width, Height := Settings.Height,
       MinWidth := Settings.MinWidth, MinHeight := Settings.MinHeight,
       CustomTitleBar := Settings.CustomTitleBar, LoadSystemCjk := Settings.LoadSystemCjk,
-      Continuous := true, RenderMode := Raw.Renderer.Software
+      Continuous := true, RenderMode := Mode.Unwrap()
     )
   );
   const Opened: option of Raw.App := Raw.Open(Options.Address());
   if Opened is None then
-    panic('Cannot open a GUI test window. Check the display and software renderer.');
+    panic('Cannot open a GUI test window. Check the display and renderer.');
   end if;
 
   using const Context: Owner := Owner(Ui := Raw.Ui(Opened.Unwrap()), Window := Opened);
-  if not Software(Opened.Unwrap()) then
-    panic('Expected a software window. Check CUI_RENDERER.');
+  if Renderers.Active(Opened.Unwrap()) <> Choice then
+    panic('The GUI test window uses a different renderer. Check CUI_RENDERER.');
   end if;
 
   Inspect.Motion(Context.Ui, true);

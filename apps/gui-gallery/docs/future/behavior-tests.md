@@ -83,7 +83,7 @@ The map records native assertions, product differences and the observations that
 | X11 software windows at scale 1.25 | 34/34 pages and 3/3 shared journeys |
 | Selected pages | Grid and Canvas ran together with `fpas run tests/window.fpasproj -- 15 28` |
 
-Five pages load textures and require the software window. The headless count excludes them.
+Five pages load textures and require a real window. The headless count excludes them.
 The [interaction tests](../../tests/support/interaction.fpas) cover canceled and held presses, modal ownership and a save across navigation.
 [Editing](../../tests/support/editing.fpas) checks Unicode, date endpoints, grid edits, scrolling and drag release.
 [Media](../../tests/support/media.fpas) and [Display](../../tests/support/display.fpas) exercise controlled completions and late ticks.
@@ -167,7 +167,7 @@ It builds the window and capture programs once and serializes access to the disp
 | `stress` | Scheduled runs and timing changes | 189/189. Six headless controls and three window journeys ran 20 times, then once in reverse |
 | `diagnostics` | Candidate CUI changes | 0/14 on the pinned library. See the [checkpoint review](#checkpoint-review) |
 
-On Linux the runner counts two blocked capabilities, fifteen skips (Wayland and fourteen strict probes) and two CLR-only contracts.
+The full run counts OS input injection as blocked, skips fourteen strict probes and lists two CLR-only contracts.
 Keep these separate from the required runs.
 
 Run `full` and `stress` on Windows before claiming cross-platform coverage.
@@ -178,8 +178,8 @@ Without a display, the window probe reported a block and returned status 2.
 The [Layout comparison](../layout.md) fixes the skeleton animation at 18 ms and uses the original PNG.
 Keep the first failed report even when the next run passes.
 
-The SDK forces software rendering in `RunWindow`. Repeat the same journeys with OpenGL when the SDK
-allows a renderer choice and the host supports it. Only software rendering has a pixel baseline.
+Repeat the journeys with each available [window renderer](../verification.md#choose-a-window-renderer).
+Only software rendering has a pixel baseline.
 Real OS input remains blocked. Injected focus events test the application response.
 The two CLR publishing contracts have no native equivalent.
 

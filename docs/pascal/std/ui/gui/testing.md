@@ -180,7 +180,10 @@ A build error, missing library or timeout cannot demonstrate a widget regression
 
 ## Step through a window
 
-Use [Std.Test.Gui.RunWindow](../../../../../src/fpas/std/test/gui.fpas) to repeat the same exercise in a visible software window.
+Use [Std.Test.Gui.RunWindow](../../../../../src/fpas/std/test/gui.fpas) to repeat the same exercise in a visible window.
+For reproducible tests, `Automatic` uses the CUI software renderer in this driver.
+Set [Renderer](renderers.md) explicitly to test OpenGL, Direct3D 12 or Vulkan.
+The driver fails the test if CUI selects a different renderer.
 Run it on the main thread. Pass the application's `Std.Ui.Gui.Options` and the callback that you use with `Run`.
 The driver uses the window settings and content padding. It does not start the application's worker pool.
 For the same root layout as `Run`, set `ContentPadding := None`.
@@ -195,9 +198,10 @@ Limit the number of frames. A window manager can constrain the requested size.
 `Scale` gives device pixels per point. `WindowFocused` reports window activation. `HasFocus` reports control focus.
 The driver releases the window when the callback returns.
 
-On Windows the test uses the current desktop. On Linux use an X11 session or start the program under Xvfb.
+On Windows the test uses the current desktop. On Linux use a display that supports the SDK backend.
+For X11, you can start the program under Xvfb.
 Keep unrelated input away from the test window. The driver does not move the system pointer.
-Use the separate OS tests for foreground changes and close requests.
+Use the separate OS tests for keyboard focus changes and close requests.
 
 ## OS window tests
 
@@ -207,13 +211,15 @@ Keep this executable separate from display-free tests. Start with a deterministi
 <!-- repository-only -->
 Use the [subscription test](../../../../../tests/native/gui/window.fpas) as a complete example.
 Run it from the repository root. Start the executable without arguments.
-These interactive tests run separately from `verify full`.
+The test checks focus before the first click and again after resizing the window.
+These OS tests run separately from `verify full`.
 <!-- /repository-only -->
 
 ### Windows
 
-Use an unlocked, interactive Windows session. Run one window test at a time.
-Leave the mouse and keyboard idle. The test briefly transfers focus to a helper window on the current desktop.
+Use the Win32 backend. Call `Window.Check` on the main thread before you create any windows on that thread.
+The controller creates a [private desktop](../../../../../src/fpas/std/test/gui/desktop.fpas) for each scenario.
+The child joins that desktop before it opens a window. The user's desktop stays visible.
 
 <!-- repository-only -->
 ```powershell
@@ -222,9 +228,10 @@ Leave the mouse and keyboard idle. The test briefly transfers focus to a helper 
 ```
 <!-- /repository-only -->
 
-The [platform adapter](../../../../../src/fpas/std/test/gui/platform.fpas) checks the title, process ID and foreground window before posting input.
-It sends client messages to the test window and leaves the system pointer in place.
-If Windows denies focus transfer, check that the interactive session is unlocked.
+The [platform adapter](../../../../../src/fpas/std/test/gui/platform.fpas) verifies the window title, process ID and keyboard focus before it posts input.
+The child clears or restores keyboard focus on its window thread when it reads a focus action.
+The controller waits for the application to report the new focus state.
+The test leaves the system pointer in place. If Windows denies desktop access, the test reports a blocked run.
 
 ### Linux
 

@@ -1,0 +1,61 @@
+// [Documentation](../../../../../../docs/pascal/std/ui/gui/renderers.md)
+
+unit Std.Ui.Gui.Host.Renderers;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.Host.Cui as Raw;
+
+library Cui 'cui';
+
+function PlatformGpu(): cpointer of C.Char external Cui name 'fpas_cui_gpu';
+
+function ActiveKind(Window: Raw.App): Raw.Renderer external Cui name 'fpas_cui_renderer';
+
+// Map CUI's single platform slot to its concrete renderer in this SDK.
+function Platform(): Events.Renderer;
+begin
+  return case C.CopyText(PlatformGpu()) of
+    when 'd3d12': Events.Renderer.Direct3D12;
+    when 'vulkan': Events.Renderer.Vulkan;
+    else Events.Renderer.Automatic;
+  end case;
+end function;
+
+// Translate Choice to the CUI ABI. Return None if the SDK lacks that renderer.
+public function Request(Choice: Events.Renderer): option of Raw.Renderer;
+begin
+  case Choice of
+    when Events.Renderer.Automatic:
+      return Some(Raw.Renderer.Automatic);
+    when Events.Renderer.Software:
+      return Some(Raw.Renderer.Software);
+    when Events.Renderer.OpenGl:
+      return Some(Raw.Renderer.OpenGl);
+    when Events.Renderer.Direct3D12, Events.Renderer.Vulkan:
+      if Choice = Platform() then
+        return Some(Raw.Renderer.Gpu);
+      end if;
+
+      return None;
+  end case;
+end function;
+
+// Read the actual engine from an open Window, including any CUI fallback.
+public function Active(Window: Raw.App): Events.Renderer;
+ensures (Mode: Events.Renderer): Mode <> Events.Renderer.Automatic;
+begin
+  case ActiveKind(Window) of
+    when Raw.Renderer.OpenGl:
+      return Events.Renderer.OpenGl;
+    when Raw.Renderer.Software:
+      return Events.Renderer.Software;
+    when Raw.Renderer.Gpu:
+      return Platform();
+    when Raw.Renderer.Automatic:
+      panic('CUI opened a window without a renderer.');
+  end case;
+end function;
+
+end unit;
+

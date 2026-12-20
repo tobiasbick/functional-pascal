@@ -25,7 +25,9 @@ public type Session = record
   public Bin: string;
   // Resolve the compiler from PATH once during preflight.
   public Compiler: string := 'fpas';
-  // Requested DPI multiplier for software windows.
+  // Required renderer for the window program. Pixel captures always use software.
+  public Renderer: string := 'software';
+  // Requested DPI multiplier for test windows.
   public Scale: string := '1';
 end record;
 
@@ -58,6 +60,10 @@ begin
     'FPAS_GALLERY_BINARY': Join(S.Bin, 'gallery.exe'),
     'FPAS_GALLERY_REFERENCE': Join(S.Bin, 'reference.exe')
   ];
+  if Command = Join(S.Bin, 'window.exe') then
+    Values['CUI_RENDERER'] := S.Renderer;
+  end if;
+
   if S.Compiler <> 'fpas' then
     const Sdk: string := Paths.Parent(S.Compiler, Paths.NativeStyle());
     if Process.Platform() = 'windows' then
@@ -239,8 +245,10 @@ public function Windows(
 begin
   const Start: uint64 := Time.MonotonicMilliseconds().Unwrap();
   const Path: string := Join(S.Root, Name + '.trace');
+  const Replay: string := 'CUI_RENDERER=' + S.Renderer + ' CUI_SCALE=' + S.Scale +
+    ' fpas run tests/window.fpasproj';
   Report.Line(
-    S.Root, 'CUI_SCALE=' + S.Scale + ' fpas run tests/window.fpasproj' +
+    S.Root, Replay +
       (if Args.Length() > 0 then
       ' -- ' + Strings.Join(Args, ' ')
     else
@@ -300,7 +308,7 @@ begin
     if Last <> '' then
       Report.Line(
         S.Root,
-        'Reproduce with fpas run tests/window.fpasproj -- ' + Strings.Replace(Last, 'page ', '')
+        'Reproduce with ' + Replay + ' -- ' + Strings.Replace(Last, 'page ', '')
       );
     end if;
 

@@ -5,6 +5,20 @@ unit Std.Ui.Gui.Events;
 uses Std.Ui.Gui.Desktop as Desktop;
 uses Std.Ui.Mvu as Mvu;
 
+// Window drawing engine. A completed frame always names a concrete renderer.
+public type Renderer = enum
+  // Let CUI select the renderer at window creation.
+  Automatic;
+  // Draw on the CPU with the CUI rasterizer.
+  Software;
+  // Use the window's OpenGL context.
+  OpenGl;
+  // Use Direct3D 12 on Win32.
+  Direct3D12;
+  // Use Vulkan on X11 or Wayland.
+  Vulkan;
+end enum;
+
 // One recurring window timer. Id is unique among the selected timers.
 public type Timer of TMsg = record
   // Nonempty identity kept across model updates.
@@ -59,6 +73,8 @@ public type Completed = record
   public Scale: float32;
   // Native window system.
   public Backend: string;
+  // Drawing engine selected for this window.
+  public Renderer: Renderer;
   // True for the CUI software renderer.
   public Software: boolean;
   // Whether this window has input focus.

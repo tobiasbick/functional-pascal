@@ -1,9 +1,6 @@
 // [Documentation](../../../docs/pascal/std/ui/gui/testing.md#inspect-a-frame)
 
-// Build the unmodified amalgamation and its read-only test API together.
-// Only this translation unit knows CUI's node layout. No pointer into a
-// context survives the call to Std.Test.Gui.Step.
-#include "cui.c"
+// Copy the node layout before the next frame invalidates its storage.
 
 typedef struct {
     cui_rect area;

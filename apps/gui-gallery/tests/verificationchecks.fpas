@@ -89,6 +89,16 @@ begin
   const Hint: string := Report.WindowFailure(Input.ToUtf8Bytes());
   Assert.ContainsText('-noreset', Hint);
   Assert.IsTrue(Strings.IndexOf(Hint, 'private-path') is None);
+  Assert.ContainsText(
+    'build options',
+    Report.WindowFailure('This SDK does not include the requested GUI test renderer.'.ToUtf8Bytes())
+  );
+  Assert.ContainsText(
+    'display driver',
+    Report.WindowFailure(
+      'The GUI test window uses a different renderer. Check CUI_RENDERER.'.ToUtf8Bytes()
+    )
+  );
 end procedure;
 
 end unit;

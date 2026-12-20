@@ -9,6 +9,9 @@ uses Std.Io.Streams as Streams;
 uses Std.Math as Math;
 uses Std.Process as Process;
 uses Std.Process.Child as Child;
+#if target.os = 'windows'
+uses Std.Test.Gui.Desktop as Desktop;
+#endif
 uses Std.Test.Gui.Platform as Native;
 uses Std.Text.Format as Format;
 uses Std.Text.Parse as Parse;
@@ -34,7 +37,7 @@ public type Step = record
   public DuringMotion: boolean := false;
 end record;
 
-// Run one process per case on the current Windows desktop or a private X11 display.
+// Run one process per case on a private Windows desktop or X11 display.
 public type Scenario = record
   // Unique scenario name.
   public Name: string;
@@ -52,8 +55,6 @@ public type Launch = record
   public Test: Scenario;
   // Unique title for the OS window.
   public Title: string;
-  // Process allowed to receive focus for a blur action.
-  public Controller: uint32;
 end record;
 
 function Number(Value: int64): string;
@@ -104,6 +105,16 @@ begin
   elsif Pending > 0 then
     using const Input: File.Reader := Streams.OpenStdin().Unwrap();
     Ack := Utf8.Decode(File.ReadChunk(Input, cast Pending as uint64).Unwrap()).Unwrap();
+#if target.os = 'windows'
+    const Index: int64 := Parse.Int64(Ack, Format.Radix.Decimal).Unwrap() - 1;
+    if (Index < 0) or (Index >= Run.Test.Steps.Length()) then
+      panic('Invalid window action number');
+    end if;
+    const Op: Action := Run.Test.Steps[Index].Send;
+    if Op in [Action.Blur, Action.Restore] then
+      Native.ChangeFocus(Run.Title, Op);
+    end if;
+#endif
   end if;
   var Line: string := Run.Title + '|' + Number(Frame.Number) + '|' +
     Number(cast Native.Pid() as int64) + '|' + Frame.Backend + '|' + Mode + '|' +
@@ -115,11 +126,6 @@ begin
       continue;
     end if;
     const Sequence: string := '|' + Number(I + 1) + ':';
-#if target.os = 'windows'
-    if Frame.Focused and (Item.Send = Action.Blur) then
-      Native.PermitFocus(Run.Controller);
-    end if;
-#endif
     if Item.Send <> Action.Click then
       Line := Line + Sequence + '0:0';
       continue;
@@ -380,7 +386,7 @@ begin
     Title := Title + Format.UInt8(Byte, Format.Radix.Hexadecimal);
   end for;
 
-  const Run: Launch := Launch(Test := Test, Title := Title, Controller := Native.Pid());
+  const Run: Launch := Launch(Test := Test, Title := Title);
   var Environment: dict of string to string := ['CUI_RENDERER': 'software'];
   const Width: string := Number(cast Test.Width as int64);
   const Height: string := Number(cast Test.Height as int64);
@@ -389,11 +395,12 @@ begin
     'software',
     Width,
     Height,
-    Title,
-    Number(cast Run.Controller as int64)
+    Title
   ];
 #if target.os = 'linux'
   Environment['DISPLAY'] := Server;
+#else
+  using const PrivateScreen: Desktop.Scope := Desktop.Enter(Title, true);
 #endif
   using const Owner: Child.Handle := Child.StartWithOptions(
     Process.ExecutablePath(), Args,
@@ -416,17 +423,14 @@ begin
     for Test: Scenario in Tests do
       const Width: string := Number(cast Test.Width as int64);
       const Height: string := Number(cast Test.Height as int64);
-      if (Args.Length() = 6) and (Args[0] = Test.Name) and (Args[1] = 'software')
+      if (Args.Length() = 5) and (Args[0] = Test.Name) and (Args[1] = 'software')
         and (Args[2] = Width) and (Args[3] = Height)
         and Strings.StartsWith(Args[4], 'FPAS-')
       then
-        Open(
-          Launch(
-            Test := Test,
-            Title := Args[4],
-            Controller := Parse.UInt32(Args[5], Format.Radix.Decimal).Unwrap()
-          )
-        );
+#if target.os = 'windows'
+        using const PrivateScreen: Desktop.Scope := Desktop.Enter(Args[4], false);
+#endif
+        Open(Launch(Test := Test, Title := Args[4]));
         return;
       end if;
     end for;

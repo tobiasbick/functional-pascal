@@ -3,6 +3,7 @@
 [Build a first window](first-app.md) with `Std.Ui.Gui`. The app supplies a model, an update and a view.
 Use [desktop tests](testing.md) to check a control without opening a window.
 The host draws the view with CUI. It dispatches widget messages after drawing the frame.
+Choose a [window renderer](renderers.md) or generate images with [OpenGL fragment shaders](opengl.md).
 
 ![Workspace with input fields, a split divider and preferences](images/controls.png)
 

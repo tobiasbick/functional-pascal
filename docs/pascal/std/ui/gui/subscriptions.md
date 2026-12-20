@@ -67,7 +67,7 @@ Capture the model in the subscription selector. The callback sees the model used
 If an input event enables observation, the callback receives the first frame drawn with the updated model.
 Widget messages can already have changed the next model. Wait for its own layout to verify the result.
 
-The snapshot includes the regular frame number, logical size, DPI scale, backend and software renderer flag.
+The snapshot includes the regular frame number, logical size, DPI scale, backend and [active renderer](renderers.md#check-the-active-renderer).
 It also reports window focus, redraw demand, the next wakeup and submitted controls with scoped names and bounds.
 An observation does not establish visibility through nested clips or the state of a private popup.
 

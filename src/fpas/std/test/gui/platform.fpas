@@ -3,10 +3,7 @@
 unit Std.Test.Gui.Platform;
 
 uses Std.Interop.C as C;
-#if target.os = 'windows'
-uses Std.Execution.Timers as Timers;
-uses Std.Time as Time;
-#endif
+
 // Operations for one test window. Click uses client pixels.
 public type Action = enum
   Click;
@@ -328,40 +325,33 @@ function Owner(
   var ProcessId: uint32
 ): uint32 external User name 'GetWindowThreadProcessId';
 
-function Active(): uint64 external User name 'GetForegroundWindow';
+function Focused(): uint64 external User name 'GetFocus';
 
-function Activate(Id: uint64): int32 external User name 'SetForegroundWindow';
+function Focus(Id: uint64): uint64 external User name 'SetFocus';
 
 function Dpi(Context: int64): int64 external User name 'SetThreadDpiAwarenessContext';
 
-function Allow(Id: uint32): int32 external User name 'AllowSetForegroundWindow';
-
-// Let only the controller activate the temporary focus window for a blur step.
-public procedure PermitFocus(Controller: uint32);
-begin
-  if (Controller = 0) or (Controller = $FFFFFFFF) or (Allow(Controller) = 0) then
-    panic('BLOCKED: cannot grant focus to the test controller');
-  end if;
-end procedure;
-
-function Create(
-  Ex: uint32;
-  ClassName: string;
-  Title: string;
-  Style: uint32;
+// Win32 GUITHREADINFO with the caret rectangle in client coordinates.
+@C.Layout
+type ThreadInfo = record
+  Size: uint32;
+  Flags: uint32;
+  Active: uint64;
+  Focus: uint64;
+  Capture: uint64;
+  MenuOwner: uint64;
+  MoveSize: uint64;
+  Caret: uint64;
   Left: int32;
   Top: int32;
-  Width: int32;
-  Height: int32;
-  Parent: uint64;
-  Menu: uint64;
-  Instance: uint64;
-  Param: uint64
-): uint64 external User name 'CreateWindowExA';
+  Right: int32;
+  Bottom: int32;
+end record;
 
-function Destroy(Id: uint64): int32 external User name 'DestroyWindow';
-
-function Show(Id: uint64; Mode: int32): int32 external User name 'ShowWindow';
+function Inspect(
+  Thread: uint32;
+  Data: cpointer of ThreadInfo
+): int32 external User name 'GetGUIThreadInfo';
 
 function Post(
   Id: uint64;
@@ -384,80 +374,110 @@ function Position(
   Flags: uint32
 ): int32 external User name 'SetWindowPos';
 
-// The controller owns only the temporary focus window.
+// The controller verifies the child and scales client coordinates for the scenario.
 public type Session = record
+  // Unique caption for this run.
   public Title: string;
+  // Native handle of the child window.
   public Window: uint64;
+  // Expected owner of the window.
   public ProcessId: uint32;
-  public Other: uint64;
   // Restore the caller's coordinate system at the end of the scenario.
   public PreviousDpi: int64;
 
   release procedure Close(Self: Session);
   begin
-    discard Destroy(Self.Other);
     discard Dpi(Self.PreviousDpi);
   end procedure;
 end record;
 
-procedure Verify(Id: uint64; Title: string; ProcessId: uint32);
+function VerifiedThread(Id: uint64; Title: string; ProcessId: uint32): uint32;
 begin
   var Actual: uint32 := 0;
-  if (Id = 0) or (Find(0, Title) <> Id) or (Owner(Id, var Actual) = 0) or (Actual <> ProcessId) then
+  const Thread: uint32 := Owner(Id, var Actual);
+  if (Id = 0) or (Find(0, Title) <> Id) or (Thread = 0) or (Actual <> ProcessId) then
     panic('Unexpected window title or process');
+  end if;
+
+  return Thread;
+end function;
+
+// Change keyboard focus for Title on its UI thread. Op selects blur or restore.
+// Wake the next frame so the application observes the real Win32 focus event.
+public procedure ChangeFocus(Title: string; Op: Action);
+requires (Title <> '') and (Op in [Action.Blur, Action.Restore]);
+begin
+  const Id: uint64 := Find(0, Title);
+  discard VerifiedThread(Id, Title, Pid());
+  const Before: uint64 := if Op = Action.Blur then
+    Id
+  else
+    0
+  end if;
+  const After: uint64 := if Op = Action.Restore then
+    Id
+  else
+    0
+  end if;
+  if Focused() <> Before then
+    panic('Unexpected keyboard focus before the window action');
+  end if;
+
+  discard Focus(After);
+  if (Focused() <> After) or (Post(Id, 0, 0, 0) = 0) then
+    panic('Cannot change keyboard focus on the test desktop');
   end if;
 end procedure;
 
-// Resolve the window by its unique caption and verify the child PID.
+// Return the verified session for Caption and ProcessId on the Win32 Server.
 public function Attach(Server: string; Caption: string; ProcessId: uint32): Session;
 requires (Server <> '') and (Caption <> '') and (ProcessId > 0);
+ensures (Device: Session): (Device.Window <> 0) and (Device.ProcessId = ProcessId);
 begin
   const Id: uint64 := Find(0, Caption);
-  Verify(Id, Caption, ProcessId);
+  discard VerifiedThread(Id, Caption, ProcessId);
   const Previous: int64 := Dpi(-4);
   if Previous = 0 then
     panic('BLOCKED: cannot set per-monitor DPI');
-  end if;
-  const Other: uint64 := Create(0, 'STATIC', 'Focus', $80000000, 0, 0, 10, 10, 0, 0, 0, 0);
-  if Other = 0 then
-    discard Dpi(Previous);
-    panic('BLOCKED: could not create the focus window');
   end if;
 
   return Session(
     Title := Caption,
     Window := Id,
     ProcessId := ProcessId,
-    Other := Other,
     PreviousDpi := Previous
   );
 end function;
 
-procedure Queue(Device: Session; Message: uint32; Key: uint64; Data: int64);
+procedure CheckFocus(Device: Session);
 begin
-  Verify(Device.Window, Device.Title, Device.ProcessId);
-  if (Active() <> Device.Window) or (Post(Device.Window, Message, Key, Data) = 0) then
-    panic('Lost foreground window or failed to post input');
+  const Thread: uint32 := VerifiedThread(Device.Window, Device.Title, Device.ProcessId);
+  using const Data: C.Block of ThreadInfo := C.Allocate(1);
+  Data.Store(0, ThreadInfo(Size := cast Data.ElementSize() as uint32));
+  if (Inspect(Thread, Data.Address()) = 0) or (Data.Load(0).Focus <> Device.Window) then
+    panic('Lost keyboard focus in the test window');
   end if;
 end procedure;
 
-// Post client messages to the verified HWND. Never move the global pointer.
+procedure Queue(Device: Session; Message: uint32; Key: uint64; Data: int64);
+begin
+  CheckFocus(Device);
+  if Post(Device.Window, Message, Key, Data) = 0 then
+    panic('Failed to post window input');
+  end if;
+end procedure;
+
+// Send Op to Device. Left and Top give client coordinates or the new size in pixels.
 public procedure Send(Device: Session; Op: Action; Left: int32; Top: int32);
 begin
   const Id: uint64 := Device.Window;
-  Verify(Id, Device.Title, Device.ProcessId);
-  if Op = Action.Restore then
-    if (Active() <> Device.Other) or (Activate(Id) = 0) then
-      panic('Unexpected foreground window during restore');
-    end if;
-  elsif Active() <> Id then
-    panic('Lost foreground window');
-  elsif Op = Action.Blur then
-    discard Show(Device.Other, 4);
-    if Activate(Device.Other) = 0 then
-      panic('BLOCKED: foreground switch denied');
+  if Op in [Action.Blur, Action.Restore] then
+    discard VerifiedThread(Id, Device.Title, Device.ProcessId);
+    if Post(Id, 0, 0, 0) = 0 then
+      panic('Cannot wake the window for a focus action');
     end if;
   elsif Op is Action.Resize(_, _) then
+    CheckFocus(Device);
     using const Outer: C.Block of int32 := C.Allocate(4);
     using const Inner: C.Block of int32 := C.Allocate(4);
     if (Bounds(Id, Outer.Address()) = 0) or (Client(Id, Inner.Address()) = 0) then
@@ -472,10 +492,9 @@ begin
     Queue(Device, $10, 0, 0);
   elsif Op = Action.Click then
     const Point: int64 := cast Top as int64 * 65536 + cast Left as int64;
-    Queue(Device, $200, 0, Point);
-    discard Timers.Sleep(Time.FromMilliseconds(35)).Unwrap();
+    // Both button messages supply their own coordinates. A separate WM_MOUSEMOVE
+    // arms leave tracking against the physical pointer outside this desktop.
     Queue(Device, $201, 1, Point);
-    discard Timers.Sleep(Time.FromMilliseconds(35)).Unwrap();
     Queue(Device, $202, 0, Point);
   elsif Op = Action.TypeX then
     Queue(Device, $102, 120, 1);

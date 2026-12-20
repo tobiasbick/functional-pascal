@@ -1,0 +1,71 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/opengl.md)
+
+program OpenGlImages;
+
+uses Std.Console as Console;
+uses Std.Process as Process;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui.Disclosure as Images;
+uses Std.Ui.Gui.OpenGl as Gl;
+
+const Grid: string := 'vec4 shade(vec2 uv) {'#10 +
+  '  return vec4(floor(uv * resolution), seconds, 1.0);'#10 +
+  '}';
+
+procedure CheckImage();
+begin
+  const Pixels: Images.Pixels := Gl.Render(Grid, 2, 2, 1.0).Unwrap();
+  const Expected: array of uint8 := [
+    0, 0, 255, 255, 255, 0, 255, 255,
+    0, 255, 255, 255, 255, 255, 255, 255
+  ];
+  Assert.Equal(Images.Pixels(Width := 2, Height := 2, Data := Expected), Pixels);
+end procedure;
+
+procedure CheckCompiler();
+begin
+  case Gl.Render('vec4 shade(vec2 uv) { return missingName; }', 2, 2, 0.0) of
+    when Error(Gl.RenderError.Compilation(const Log: string)):
+      Assert.NotEqual('', Log);
+    when Ok(_), Error(Gl.RenderError.InvalidSource), Error(Gl.RenderError.InvalidSize), Error(Gl.RenderError.DrawFailed), Error(Gl.RenderError.Unavailable):
+      Assert.Fail('Expected the shader compiler to reject an unknown name.');
+  end case;
+end procedure;
+
+function Unexpected(): boolean;
+begin
+  Assert.Fail('A second hidden context must not replace the first.');
+  return false;
+end function;
+
+function Batch(): Images.Pixels;
+begin
+  CheckImage();
+  Assert.IsTrue(Gl.WithContext(Unexpected) is Error(Gl.RenderError.Unavailable));
+  CheckCompiler();
+  return Gl.Render(Grid, 1, 1, 0.0).Unwrap();
+end function;
+
+begin
+  Assert.IsTrue(Gl.Render(Grid, 0, 1, 0.0) is Error(Gl.RenderError.InvalidSize));
+  Assert.IsTrue(Gl.Render(Grid, 1, 4097, 0.0) is Error(Gl.RenderError.InvalidSize));
+  Assert.IsTrue(Gl.Render('', 1, 1, 0.0) is Error(Gl.RenderError.InvalidSource));
+  Assert.IsTrue(Gl.Render(Grid + #0, 1, 1, 0.0) is Error(Gl.RenderError.InvalidSource));
+
+  if Process.Arguments() = ['unavailable'] then
+    Assert.IsTrue(Gl.Render(Grid, 2, 2, 1.0) is Error(Gl.RenderError.Unavailable));
+    Assert.IsTrue(Gl.WithContext(Unexpected) is Error(Gl.RenderError.Unavailable));
+    Console.WriteLn('PASS OpenGL unavailable');
+    return;
+  end if;
+
+  CheckImage();
+  const Expected: array of uint8 := [0, 0, 0, 255];
+  Assert.Equal(Expected, Gl.WithContext(Batch).Unwrap().Data);
+  Assert.Equal(Expected, Gl.WithContext(Batch).Unwrap().Data);
+  CheckImage();
+  Console.WriteLn('PASS OpenGL images');
+end;
+
+end program;
+

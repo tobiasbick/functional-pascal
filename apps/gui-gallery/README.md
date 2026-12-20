@@ -13,7 +13,9 @@ Require **zero differing RGBA pixels**. Investigate differences before accepting
 ## Build and run
 
 Add the native FPAS SDK directory to `PATH`. On Windows, the same directory supplies `cui.dll`.
-On Linux, use an X11 display and add the SDK directory to `LD_LIBRARY_PATH` for `libcui.so`.
+On Linux, add the SDK directory to `LD_LIBRARY_PATH` for `libcui.so`.
+Use an X11 display for the default SDK or a Wayland session for a native Wayland build.
+See [window renderer tests](docs/verification.md#choose-a-window-renderer) to check OpenGL, Direct3D 12 and Vulkan.
 
 Run these commands from this directory on Linux.
 

@@ -66,6 +66,7 @@ See [projects and workspaces](../program-structure/projects.md) and [compiler in
 | Format generated source through stdin | `fpas fmt --stdin < generated.fpas` | [Standard input](../program-structure/formatting.md#standard-input) |
 | Find dependency and structure problems | `fpas lint --json fpas.workspace` | [Lint](../program-structure/lint.md) |
 | Verify desktop messages inside a CUI frame | `fpas test TESTS.fpasproj` with `Std.Test.Gui` | [GUI tests](../std/ui/gui/host.md#verification) |
+| Check a window backend and renderer | Run the [renderer probe](../std/ui/gui/renderer-tests.md) with the requested renderer and backend. | [CUI build options](../program-structure/cui-build.md) <!-- repository-only --> |
 | Inspect desktop controls | Use `Find` for named controls, `Role` for passive widgets and `Parts` for child input. Pass primary shortcuts to `StepWithShortcuts`. | [Frame observations](../std/ui/gui/testing.md#inspect-a-frame) |
 | Exercise a view on the current desktop | Reuse a `Std.Test.Gui.Run` callback with `RunWindow` and inspect each `Step` result. | [Controlled frames](../std/ui/gui/testing.md#step-through-a-window) |
 | Verify native window events | Start a `Std.Test.Gui.Window` executable without arguments. Use an unlocked Windows session or install Xvfb on Linux. | [OS tests](../std/ui/gui/testing.md#os-window-tests) |

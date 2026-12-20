@@ -32,6 +32,11 @@ fpas run tests/window.fpasproj
 On Linux without a display, use `xvfb-run -a -s '-screen 0 1920x1200x24 -noreset' fpas run tests/window.fpasproj`.
 Expect `PASS desktop`, `PASS drawer` and `PASS browse`, followed by `PASS page 0` through `PASS page 33`.
 
+The [test host](../tests/support/host.fpas) selects software rendering when `CUI_RENDERER` is unset or empty.
+Set `CUI_RENDERER` to `software`, `opengl`, `d3d12` or `vulkan` to require that renderer.
+An unsupported selection or a fallback fails the test.
+See [renderer checks](verification.md#choose-a-window-renderer) for commands.
+
 1. Open the palette and dismiss it with Escape.
 2. Select Inputs from the sidebar at 1240 points or from the drawer at 740 points.
 3. Insert one `x` in the name field and press Tab. Check the email focus and retained name.
@@ -50,7 +55,7 @@ OS focus transfer, close cancellation and process cleanup belong to separate pla
 The [page runner](../tests/support/pages.fpas) opens each page in a fresh 1240 × 900 session.
 The [headless cases](../tests/behavior/pages.fpas) use the same assertions as the window test.
 Disclosure (13), Social and media (17), Canvas and bars (28), App chrome (30) and Text and display (32)
-load textures. Run these five with the software window.
+load textures. Run these five in a real window.
 
 To repeat just the grid and the canvas, pass their zero-based [catalog](../src/shared/catalog.fpas) indices.
 
@@ -96,7 +101,7 @@ Use a 520-point headless surface to force stacked fields and wrapped chips. The 
 It checks mapped progress, timeline text, meter limits, ring captions and the hit targets left after dismissal.
 [Layout](../tests/behavior/layout.fpas) also checks compact pagination and stepper bounds. To detect stray spacer paint,
 it compares draw geometry with two colors at zero height and repeats at a positive height as a control.
-The cursor test advances the graph by eight seconds. [Canvas](../tests/support/editing.fpas) checks the result card in a software window.
+The cursor test advances the graph by eight seconds. [Canvas](../tests/support/editing.fpas) checks the result card in a real window.
 
 [Targets](../tests/behavior/targets.fpas) drives the password eye, tag removal, calendar, color picker and dialog close button.
 It passes the current subscription shortcuts through the same key handler as the window.

@@ -1,0 +1,152 @@
+// [Documentation](../../../docs/pascal/std/ui/gui/renderer-tests.md)
+
+program RendererProbe;
+
+uses Std.Console as Console;
+uses Std.Execution.Mailboxes as Mailboxes;
+uses Std.Process as Process;
+uses Std.Test.Assert as Assert;
+uses Std.Ui.Gui as Gui;
+uses Std.Ui.Gui.Disclosure as Images;
+uses Std.Ui.Gui.Events as Events;
+uses Std.Ui.Gui.OpenGl as Gl;
+uses Std.Ui.Gui.Views as Views;
+uses Std.Ui.Mvu as Mvu;
+
+type Transition = Mvu.Transition of (boolean, boolean, boolean);
+
+function Parse(Name: string): option of Gui.Renderer;
+begin
+  return case Name of
+    when 'auto': Some(Gui.Renderer.Automatic);
+    when 'software': Some(Gui.Renderer.Software);
+    when 'opengl': Some(Gui.Renderer.OpenGl);
+    when 'd3d12': Some(Gui.Renderer.Direct3D12);
+    when 'vulkan': Some(Gui.Renderer.Vulkan);
+    else None;
+  end case;
+end function;
+
+function Label(Mode: Gui.Renderer): string;
+begin
+  return case Mode of
+    when Gui.Renderer.Automatic: 'auto';
+    when Gui.Renderer.Software: 'software';
+    when Gui.Renderer.OpenGl: 'opengl';
+    when Gui.Renderer.Direct3D12: 'd3d12';
+    when Gui.Renderer.Vulkan: 'vulkan';
+  end case;
+end function;
+
+// The first tick permits a layout even when window creation takes longer than one interval.
+function Update(Ticked: boolean; Tick: boolean): Transition;
+begin
+  if Ticked then
+    const Close: Mvu.HostRequest of boolean := Mvu.HostRequest.Control(Mvu.HostAction.Close);
+    return Transition(Model := Ticked, Commands := [Mvu.Command.Host(Close)]);
+  end if;
+
+  return Transition(Model := Tick);
+end function;
+
+function View(Ticked: boolean): Views.View of boolean;
+begin
+  return Views.View.Text('Renderer probe');
+end function;
+
+procedure Notify(Ticked: boolean; Request: Mvu.HostRequest of boolean);
+begin
+end procedure;
+
+// Exercise the live context on its owner thread before CUI presents the frame.
+procedure CheckShader(Mode: Gui.Renderer);
+begin
+  const Source: string := 'vec4 shade(vec2 uv) { return vec4(1.0, 0.0, 1.0, 1.0); }';
+  const Image: result of (Images.Pixels, Gl.RenderError) := Gl.Render(Source, 1, 1, 0.0);
+  if Mode = Gui.Renderer.OpenGl then
+    const Expected: array of uint8 := [255, 0, 255, 255];
+    Assert.Equal(Expected, Image.Unwrap().Data);
+  else
+    Assert.IsTrue(Image is Error(Gl.RenderError.Unavailable));
+  end if;
+end procedure;
+
+procedure Check(Mode: Gui.Renderer; Backend: string; First: Mailboxes.Mailbox of int64);
+  procedure Observe(Frame: Events.Completed);
+  begin
+    if Frame.Number = 1 then
+      Console.WriteLn('backend=' + Frame.Backend + ' renderer=' + Label(Frame.Renderer));
+      Assert.NotEqual('', Frame.Backend);
+      Assert.IsTrue((Frame.Size.Width > 0.0) and (Frame.Size.Height > 0.0));
+      Assert.NotEqual(Gui.Renderer.Automatic, Frame.Renderer);
+      Assert.IsTrue(Gui.HasRenderer(Frame.Renderer));
+      Assert.Equal(Frame.Renderer = Gui.Renderer.Software, Frame.Software);
+      if Backend <> '' then
+        Assert.Equal(Backend, Frame.Backend);
+      end if;
+
+      if Mode <> Gui.Renderer.Automatic then
+        Assert.Equal(Mode, Frame.Renderer);
+      end if;
+
+      CheckShader(Frame.Renderer);
+      discard Mailboxes.Offer(First, Frame.Number);
+    end if;
+  end procedure;
+
+  function Subscribe(Ticked: boolean): Events.Subscriptions of boolean;
+  begin
+    return Events.Subscriptions(
+      OnLayout := Some(Observe),
+      Timers := [Events.Timer(Id := 'close', IntervalMs := 100, Tick := true)]
+    );
+  end function;
+
+begin
+  const Settings: Gui.Options := Gui.Options(
+    Title := 'Renderer probe', Width := 480, Height := 320, Renderer := Mode
+  );
+  const Outcome: result of (boolean, Gui.RunError) := Gui.RunWithSubscriptions(
+    false, Update, View, Notify, Settings, Subscribe
+  );
+  if Outcome is Error(Gui.RunError.RendererUnavailable) then
+    Assert.NotEqual(Gui.Renderer.Automatic, Mode);
+    Assert.IsTrue(Mailboxes.Receive(First, 0) is Mailboxes.Delivery.TimedOut);
+    Console.WriteLn('unavailable=' + Label(Mode));
+    Process.SetExitCode(3);
+    return;
+  end if;
+
+  Assert.IsTrue(Outcome.Unwrap());
+  Assert.Equal(Mailboxes.Delivery.Received(1), Mailboxes.Receive(First, 0));
+end procedure;
+
+begin
+  const Args: array of string := Process.Arguments();
+  if (Args.Length() < 1) or (Args.Length() > 2) or (Parse(Args[0]) is None) then
+    Console.WriteLn('Usage: rendererprobe auto|software|opengl|d3d12|vulkan [backend]');
+    Process.SetExitCode(2);
+    return;
+  end if;
+
+  const Backend: string := if Args.Length() = 2 then
+    Args[1]
+  else
+    ''
+  end if;
+  const ForeignGpu: Gui.Renderer := if Process.Platform() = 'windows' then
+    Gui.Renderer.Vulkan
+  else
+    Gui.Renderer.Direct3D12
+  end if;
+  Assert.IsFalse(Gui.HasRenderer(ForeignGpu));
+  Assert.IsTrue(Gui.HasRenderer(Gui.Renderer.Automatic));
+  Assert.IsTrue(Gui.HasRenderer(Gui.Renderer.Software));
+  Assert.IsTrue(Gui.HasRenderer(Gui.Renderer.OpenGl));
+
+  const First: Mailboxes.Mailbox of int64 := Mailboxes.Open(1);
+  Check(Parse(Args[0]).Unwrap(), Backend, First);
+end;
+
+end program;
+

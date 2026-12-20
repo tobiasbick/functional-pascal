@@ -11,8 +11,8 @@ It can run outside a compiler checkout. Git supplies optional revision informati
 | Command | When to run it | Checks |
 | --- | --- | --- |
 | `fpas run tests/verify.fpasproj -- fast` | After a change | Model, widget and verification tests without a display |
-| `fpas run tests/verify.fpasproj -- full` | Before release and after gallery changes | Workspace check, fast tests, software windows at two scales and exact pixel comparisons |
-| `fpas run tests/verify.fpasproj -- stress` | On a schedule or after timing changes | Six headless controls and three software windows in 20 rounds and one reverse round |
+| `fpas run tests/verify.fpasproj -- full` | Before release and after gallery changes | Workspace check, fast tests, windows at two scales and exact software pixel comparisons |
+| `fpas run tests/verify.fpasproj -- stress` | On a schedule or after timing changes | Six headless controls and three windows in 20 rounds and one reverse round |
 | `fpas run tests/verify.fpasproj -- diagnostics` | To investigate CUI changes | Fourteen [strict probes](behavior.md#run-strict-diagnostics) on the installed library |
 
 Use a Windows checkout and Windows tools on Windows. Run from a Linux filesystem under WSL.
@@ -29,8 +29,40 @@ Keep `-noreset` so the X server stays ready between processes. Without it, openi
 A different pointer position can change a hover state.
 The [runner](../tests/verification/runner.fpas) resolves the compiler with `fpas env --json`.
 It hashes the SDK library and sets the library search path for child processes.
-A headless frame checks that CUI loads. A separate software window checks the actual scale.
+A headless frame checks that CUI loads. A separate window checks the requested renderer and the actual scale.
 No desktop switch or system input automation is necessary.
+
+## Choose a window renderer
+
+The [window tests](behavior.md#real-window), `full` and `stress` use the software renderer by default.
+Set `CUI_RENDERER` to `software`, `opengl`, `d3d12` or `vulkan` before the run.
+Use `d3d12` with a Direct3D 12 build on Win32.
+Use `vulkan` with a Vulkan build on X11 or Wayland.
+The SDK must open the requested renderer. A fallback fails the window check.
+The window backend depends on the SDK build. Test each backend separately.
+
+On Linux, run all window cases with OpenGL or run two pages with Vulkan.
+
+```sh
+CUI_RENDERER=opengl fpas run tests/window.fpasproj
+CUI_RENDERER=vulkan fpas run tests/window.fpasproj -- 15 28
+```
+
+In PowerShell, check Direct3D 12 at the active display scale.
+
+```powershell
+$savedRenderer = $env:CUI_RENDERER
+try {
+    $env:CUI_RENDERER = 'd3d12'
+    fpas run tests/window.fpasproj -- probe
+    fpas run tests/window.fpasproj -- desktop 5 28
+} finally {
+    $env:CUI_RENDERER = $savedRenderer
+}
+```
+
+The probe prints the scale after the window opens. A window test checks layout and interaction.
+Pixel comparisons always run with software rendering, including when a window test uses OpenGL, Direct3D 12 or Vulkan.
 
 ## What runs
 
@@ -47,8 +79,7 @@ Each [capture](../tests/pixelcomparison.fpas) starts a new process at scale 1 wi
 The [capture suite](../tests/pixels.fpas) requires zero differing RGBA pixels.
 The [Layout comparison](layout.md) uses the application view with a fixed 18 ms step to position its animated skeleton.
 Four reviewed PNGs use Linux fonts. The report counts those cases as skipped on Windows.
-The SDK requires software rendering for test windows. OpenGL and OS input injection remain blocked.
-Injected focus checks use the driver. X11 results apply only to X11.
+The gallery driver sends input directly to CUI. The report counts OS input injection as blocked.
 
 Stress runs `selection rust model reopen language hover desktop drawer browse` in that order.
 Each round starts a new process with the same binary. A failure stops the repetitions.
@@ -64,7 +95,7 @@ fpas run tests/window.fpasproj -- 15 28
 
 Each invocation prints its own `.temp-data/verify-*` directory. Open `report.txt` there.
 The [report writer](../tests/verification/report.fpas) records the source revision when available,
-SDK version, CUI SHA-256, platform, commands, durations and results.
+SDK version, CUI SHA-256, platform, window renderer, commands, durations and results.
 The [report tests](../tests/verificationchecks.fpas) check exclusions, missing results and redaction.
 
 - **Passed** counts successful native executions. A second scale or repetition counts separately.
@@ -80,7 +111,7 @@ to review individual expectations. Native execution counts do not measure the 1,
 
 ## Investigate a failure
 
-1. Keep the first run directory. Reproduce the smallest test in the report with the same scale and library.
+1. Keep the first run directory. Repeat the smallest failing test with the same renderer, scale and library.
 2. Open the failed group's `.trace` file. Find the scenario and the last checked invariant.
    The [frame recorder](../tests/support/evidence.fpas) writes input before each step.
    Read the frame number, simulated elapsed time, viewport, focus, bounds, enabled flags and popup indicators.

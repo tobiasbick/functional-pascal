@@ -111,6 +111,7 @@
     "Std.Ui.Gui.Mapping",
     "Std.Ui.Gui.Motion",
     "Std.Ui.Gui.Navigation",
+    "Std.Ui.Gui.OpenGl",
     "Std.Ui.Gui.Pickers",
     "Std.Ui.Gui.Planning",
     "Std.Ui.Gui.Selection",

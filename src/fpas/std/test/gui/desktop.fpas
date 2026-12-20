@@ -1,0 +1,90 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/testing.md#windows)
+
+unit Std.Test.Gui.Desktop;
+
+#if target.os = 'windows'
+library User
+  windows 'user32.dll';
+end library;
+
+library Kernel
+  windows 'kernel32.dll';
+end library;
+
+function ThreadId(): uint32 external Kernel name 'GetCurrentThreadId';
+
+function Current(Thread: uint32): uint64 external User name 'GetThreadDesktop';
+
+function Create(
+  Name: string;
+  Device: uint64;
+  Mode: uint64;
+  Flags: uint32;
+  Access: uint32;
+  Security: uint64
+): uint64 external User name 'CreateDesktopA';
+
+function Connect(
+  Name: string;
+  Flags: uint32;
+  Inherit: int32;
+  Access: uint32
+): uint64 external User name 'OpenDesktopA';
+
+function SelectDesktop(Handle: uint64): int32 external User name 'SetThreadDesktop';
+
+function CloseDesktop(Handle: uint64): int32 external User name 'CloseDesktop';
+
+// Keep the controller and the window thread on a private desktop for one scenario.
+public type Scope = record
+  // Borrow the caller's original thread desktop.
+  public Previous: uint64;
+  // Own the handle to the test desktop.
+  public Handle: uint64;
+
+  // Restore the thread desktop and release the handle owned by Self.
+  release procedure Close(Self: Scope);
+  begin
+    if SelectDesktop(Self.Previous) = 0 then
+      panic('Cannot restore the original thread desktop');
+    end if;
+
+    if CloseDesktop(Self.Handle) = 0 then
+      panic('Cannot release the test desktop');
+    end if;
+  end procedure;
+end record;
+
+// Create the private desktop Name in the controller or join it in the child.
+// Return the scope before either thread creates a window. Keep the input desktop unchanged.
+public function Enter(Name: string; Controller: boolean): Scope;
+requires Name <> '';
+ensures (Owner: Scope): (Owner.Handle <> 0) and (Owner.Previous <> 0);
+begin
+  const Previous: uint64 := Current(ThreadId());
+  if Previous = 0 then
+    panic('Cannot identify the current thread desktop');
+  end if;
+
+  // Read, create, enumerate and write desktop objects. No switch access.
+  const Access: uint32 := $C3;
+  const Handle: uint64 := if Controller then
+    Create(Name, 0, 0, 0, Access, 0)
+  else
+    Connect(Name, 0, 0, Access)
+  end if;
+  if Handle = 0 then
+    panic('BLOCKED: cannot open the private test desktop');
+  end if;
+
+  if SelectDesktop(Handle) = 0 then
+    discard CloseDesktop(Handle);
+    panic('BLOCKED: enter the test desktop before creating windows');
+  end if;
+
+  return Scope(Previous := Previous, Handle := Handle);
+end function;
+#endif
+
+end unit;
+

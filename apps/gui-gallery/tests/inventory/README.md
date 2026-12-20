@@ -3,7 +3,7 @@
 This inventory tracks source expectations. The [verification report](../../docs/verification.md) counts native executions separately.
 Use the [test guide](../../docs/behavior.md) for executable tests and the [plan](../../docs/future/behavior-tests.md) for verification.
 The [native checks and exceptions](phase-4.md) map the source groups to the page tests.
-All 34 pages have a software window journey. The 29 pages without textures also run headless.
+All 34 pages have a [window test](../../docs/verification.md#choose-a-window-renderer). The 29 pages without textures also run headless.
 
 ## Baseline
 

@@ -332,7 +332,7 @@ begin
   Assert.Empty(Layers(Finished, Gui.Layer.Toast));
 end procedure;
 
-// Exercise Disclosure with its textures in a software window.
+// Exercise Disclosure with its textures in a real window.
 public procedure Disclosure(var D: Gui.Driver; Start: Frame);
 begin
   Assert.IsTrue(Has(Start, 'Hover card'));

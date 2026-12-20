@@ -107,6 +107,8 @@ begin
     when '../std/ui/gui/testing.md#step-through-a-window': 'doc Std.Test.Gui.RunWindow';
     when '../std/ui/gui/testing.md#os-window-tests': 'doc Std.Test.Gui.Window';
     when '../std/ui/gui/first-app.md', '../gui/first-app.md', '../std/ui/gui/host.md': 'doc gui';
+    when '../std/ui/gui/renderers.md', 'renderers.md': 'doc Std.Ui.Gui.Renderer';
+    when '../std/ui/gui/opengl.md', 'opengl.md': 'doc Std.Ui.Gui.OpenGl';
     when '../std/ui/gui/views.md': 'doc Std.Ui.Gui.Views';
     when '../std/ui/gui/layout.md': 'doc Std.Ui.Gui.Layout';
     when 'gui/layout.md#scroll-areas-and-cards': 'doc Std.Ui.Gui.Views.View.ScrollArea';
@@ -116,6 +118,7 @@ begin
     when '../std/ui/gui/inputs.md': 'doc Std.Ui.Gui.Inputs';
     when '../std/ui/gui/subscriptions.md', 'gui/subscriptions.md': 'doc Std.Ui.Gui.Events.Subscriptions';
     when '../std/ui/tui/first-app.md', '../tui/first-app.md', 'tui/host.md': 'doc tui';
+    when '../std/ui/tui/editor.md': 'doc Std.Ui.Tui.Editor';
     when '../std/ui/tui/compositions.md': 'doc Std.Ui.Tui.Views';
     when '../std/ui/tui.md', '../std/ui/tui.md#cell-width': 'doc Std.Ui.Tui';
     when '../std/ui/tui/frames.md': 'doc Std.Ui.Tui.Frames';

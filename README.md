@@ -21,7 +21,8 @@ Run `fpas env` to check the target and SDK paths. Run `fpas doc --topics` for th
 ## Build from source
 
 Install CMake 3.20 or later and a C11 toolchain.
-On Windows, use MSVC. On Linux and WSL, install the [X11 and OpenSSL prerequisites](docs/pascal/program-structure/bootstrap.md).
+On Windows, use MSVC. For the default Linux and WSL build, install the [X11 and OpenSSL prerequisites](docs/pascal/program-structure/bootstrap.md).
+See [CUI build options](docs/pascal/program-structure/cui-build.md) for Wayland, SDL2, SDL3, GLFW, Direct3D 12 and Vulkan.
 Run the command for your platform from the repository root.
 
 | Platform | Build and check the workspace | Read the language guide |
@@ -50,6 +51,7 @@ To build a standalone executable from a single source file, follow [Hello world]
 | --- | --- |
 | Learn the language | [Handbook](docs/pascal/README.md) · [Examples by task](docs/pascal/examples/README.md) |
 | Run examples and applications | [Standard library examples](examples/std/README.md) · [Applications](apps/README.md) |
+| Draw a desktop window | [Window renderers](docs/pascal/std/ui/gui/renderers.md) · [OpenGL shaders](docs/pascal/std/ui/gui/opengl.md) |
 | Find a library routine | [Standard library](docs/pascal/std/README.md) · [Offline lookup](docs/pascal/program-structure/api-lookup.md) |
 | Write FPAS with an agent | [Agent reference](docs/pascal/agents/README.md) |
 | Work on the compiler | [Architecture](docs/architecture/README.md) · [Tests](docs/pascal/program-structure/compiler-tests.md) |

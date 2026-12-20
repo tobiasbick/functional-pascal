@@ -1,0 +1,126 @@
+// [Documentation](../../../../../docs/pascal/std/ui/gui/opengl.md)
+
+unit Std.Ui.Gui.OpenGl;
+
+uses Std.Interop.C as C;
+uses Std.Ui.Gui.Disclosure as Images;
+uses Std.Ui.Gui.Host.Cui as Raw;
+
+library Cui 'cui';
+
+// Reasons why a fragment shader could not produce an image.
+public type RenderError = error
+  // Width or height lies outside the supported range.
+  InvalidSize = 'Expected image dimensions from 1 to 4096 pixels';
+  // The fragment function must fit a C string and an OpenGL source length.
+  InvalidSource = 'Expected nonempty shader source without NUL bytes';
+  // There is no usable context or the active window uses a different renderer.
+  Unavailable = 'OpenGL is unavailable';
+  // Log contains the shader compiler or program linker diagnostic.
+  Compilation(Log: string) = 'Could not compile or link the fragment shader';
+  // OpenGL could not render or read back the image.
+  DrawFailed = 'OpenGL could not produce the image';
+end error;
+
+function OpenContext(): option of Raw.App external Cui name 'fpas_cui_gl_open';
+
+type Owner = record
+  // The hidden window owns the current OpenGL context.
+  public Window: Raw.App;
+
+  release procedure Close(Self: Owner);
+  begin
+    Raw.Close(Self.Window);
+  end procedure;
+end record;
+
+// Run Draw on the main thread with one private OpenGL context for all Render
+// calls. Release the context and return Draw's value of type T. Return
+// Unavailable without calling Draw if a window is active or creation fails.
+public function WithContext of T(Draw: function(): T): result of (T, RenderError);
+ensures (Outcome: result of (T, RenderError)): Outcome.IsOk() or (Outcome is
+  Error(RenderError.Unavailable));
+begin
+  case OpenContext() of
+    when None:
+      return Error(RenderError.Unavailable);
+    when Some(const Window: Raw.App):
+      using const Context: Owner := Owner(Window := Window);
+      return Ok(Draw());
+  end case;
+end function;
+
+function Fragment(
+  Source: string;
+  Length: int32;
+  Width: int32;
+  Height: int32;
+  Seconds: float32;
+  Output: cpointer of uint8;
+  Bytes: int64;
+  Log: cpointer of C.Char;
+  Capacity: int32
+): int32 external Cui name 'fpas_cui_fragment';
+
+// On the main thread, render trusted GLSL Source to a Width by Height image.
+// Define vec4 shade(vec2 uv) with top-left origin. The resolution and seconds
+// uniforms provide the pixel dimensions and elapsed Seconds. Return straight
+// RGBA pixels in row order, or a RenderError. Each dimension can be 1..4096.
+public function Render(
+  Source: string;
+  Width: int32;
+  Height: int32;
+  Seconds: float32
+): result of (Images.Pixels, RenderError);
+requires Seconds >= 0.0;
+ensures (Image: result of (Images.Pixels, RenderError)): not Image.IsOk()
+  or ((Image.Unwrap().Width = Width) and (Image.Unwrap().Height = Height)
+  and not Image.Unwrap().Encoded
+  and (Image.Unwrap().Data.Length() = (cast Width as int64) * (cast Height as int64) * 4));
+begin
+  if (Width < 1) or (Height < 1) or (Width > 4096) or (Height > 4096) then
+    return Error(RenderError.InvalidSize);
+  end if;
+  const Length: int64 := Source.ToUtf8Bytes().Length();
+  if (Length = 0) or (Length > 2147483647) or (#0 in Source) then
+    return Error(RenderError.InvalidSource);
+  end if;
+
+  const Bytes: int64 := (cast Width as int64) * (cast Height as int64) * 4;
+  using const Output: C.Block of uint8 := C.Allocate(Bytes);
+  using const Log: C.Block of C.Char := C.Allocate(4096);
+  const Status: int32 := Fragment(
+    Source, cast Length as int32, Width, Height, Seconds, Output.Address(), Bytes, Log.Address(),
+    cast Log.Count() as int32
+  );
+  case Status of
+    when 0:
+      null;
+    when 1:
+      return Error(RenderError.Unavailable);
+    when 2:
+      const Detail: string := Log.Text();
+      return Error(
+        RenderError.Compilation(
+          if Detail = '' then
+            'The driver supplied no diagnostic.'
+          else
+            Detail
+          end if
+        )
+      );
+    else
+      return Error(RenderError.DrawFailed);
+  end case;
+
+  const Base: cpointer of uint8 := Output.Address();
+  const Data: array of uint8 := array.Generate(
+    Bytes, function(Index: int64): uint8 begin
+      return C.Load(C.Offset(Base, Index));
+    end function
+  );
+  return Ok(Images.Pixels(Width := Width, Height := Height, Data := Data));
+end function;
+
+end unit;
+

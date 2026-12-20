@@ -4,7 +4,6 @@ unit Tests.Support.Pages;
 
 uses Std.Test.Gui as Gui;
 
-uses App.Host as AppHost;
 uses Tests.Support.Chrome as Chrome;
 uses Tests.Support.Display as Display;
 uses Tests.Support.Editing as Editing;
@@ -105,7 +104,7 @@ public function Exercise(Index: int64; Windowed: boolean): int64;
 
 begin
   if Windowed then
-    return Gui.RunWindow(AppHost.Settings('Page journeys', 1240, 900), Inspect);
+    return Gui.RunWindow(Host.WindowSettings('Page journeys', 1240, 900), Inspect);
   end if;
 
   return Gui.Run(1240.0, 900.0, Inspect);

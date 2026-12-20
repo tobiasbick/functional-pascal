@@ -3,7 +3,11 @@
 Install the native SDK and put its binary directory on `PATH`.
 Keep `cui.dll` on Windows or `libcui.so` on Linux beside the compiler.
 [`fpas run`](../../../program-structure/cli.md#running-a-program) adds that directory to the program's library search path.
-On Linux, use an X11 display.
+The default Linux SDK uses X11. A [custom SDK](../../../program-structure/cui-build.md) can use a different backend.
+Use `Gui.Options.Renderer` to [choose how the window draws](renderers.md).
+For example, set `Renderer := Gui.Renderer.OpenGl` to require OpenGL.
+Check `Gui.HasRenderer` for SDK support and handle `Gui.RunError.RendererUnavailable` if the driver cannot provide it.
+Use [OpenGL fragment shaders](opengl.md) to create images from GLSL functions.
 
 For a starter project, run `fpas init gui Preferences` and `fpas run Preferences/Preferences.fpasproj`.
 For a single file, use the example below.

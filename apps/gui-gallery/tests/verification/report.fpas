@@ -85,11 +85,15 @@ begin
     when Error(_): '';
   end case;
   if Strings.IndexOf(Text, 'Cannot open a GUI test window') is Some(_) then
-    return 'Window creation failed. Check the display. Start Xvfb with -noreset for repeated windows.';
+    return 'Check the display and renderer. Start Xvfb with -noreset for repeated X11 windows.';
   end if;
 
-  if Strings.IndexOf(Text, 'Expected a software window') is Some(_) then
-    return 'The SDK did not open a software window.';
+  if Strings.IndexOf(Text, 'does not include the requested GUI test renderer') is Some(_) then
+    return 'The SDK lacks the requested renderer. Check the CUI build options.';
+  end if;
+
+  if Strings.IndexOf(Text, 'uses a different renderer') is Some(_) then
+    return 'CUI selected another renderer. Check the display driver and CUI_RENDERER.';
   end if;
 
   return 'Check the last input, frame and assertion in the trace.';

@@ -35,7 +35,8 @@ Extract the archive into an empty directory. Add that directory to `PATH`.
 Keep the SDK files together when you move them. Preserve the compiler's execute permission on Linux.
 Run `fpas env` to check the target and paths. See the [native runtime requirements](native-compiler.md).
 
-On Linux, [desktop programs](../std/ui/gui/first-app.md) need `libX11.so.6` and an X11 display.
+On Linux, [desktop programs](../std/ui/gui/first-app.md) with the default backend need `libX11.so.6` and an X11 display.
+For other window systems and renderers, see [CUI build options](cui-build.md).
 Programs that use the [Linux TLS provider](native-tls.md#linux) need `libssl.so.3` and `libcrypto.so.3`.
 The archive includes CUI. Install these system libraries separately for the features you use.
 

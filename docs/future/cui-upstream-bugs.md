@@ -26,6 +26,12 @@ The [GUI host](../pascal/std/ui/gui/host.md#native-window-loop) uses these APIs 
 | <a id="cui-181"></a>CUI-181 | `5f1f2f0` | Let apps intercept a close request and ask the user before they quit. | Fixed | 2026-12-16, [#202](https://github.com/yappologistic/CUI/issues/202), [#204](https://github.com/yappologistic/CUI/pull/204). Upstream `a26971f` through `bf909b5`. Win32 `cui_test_app_events` passed on `bb7793b` with MSVC Debug. |
 | <a id="cui-182"></a>CUI-182 | `5f1f2f0` | Wake an idle app from a worker with `cui_app_wake`. | Fixed | 2026-12-16, [#197](https://github.com/yappologistic/CUI/issues/197), [#210](https://github.com/yappologistic/CUI/pull/210). Upstream `edaf49c` through `4d2b500`. `cui_test_app_wake` passed on `bb7793b` with MSVC Debug on Windows. [burinc tested the proposal on macOS](https://github.com/yappologistic/CUI/issues/197#issuecomment-7713981060). |
 
+## Distribution proposals
+
+| ID | Revision | Requested behavior | Status | Issue, PR or evidence |
+| --- | --- | --- | --- | --- |
+| <a id="cui-187"></a>CUI-187 | `ecebbd1` | **Add optional native Wayland, Vulkan and Direct3D 12 support to the single-file distribution.** Support both the `cui.h` and `cui.c` pair and the standalone `cui_single.h` header. Applications should no longer need to copy [extra CUI sources](../../third-party/cui/UPSTREAM.md#optional-backends-and-renderers). Keep the default dependencies unchanged. | Ready | 2026-12-20, Ubuntu x86-64 under WSL. Ran `python3 tools/amalgamate.py` on [upstream](https://github.com/yappologistic/CUI/blob/ecebbd1b20796a94dc4af1e2500dfabad5bb6e3f/tools/amalgamate.py#L38-L68). Both outputs omit all three implementations, as [documented](https://github.com/yappologistic/CUI/blob/ecebbd1/docs/platform.md#L13). A search of open and closed issues and PRs for the generator, single-file builds and these backends found no matching proposal. |
+
 ## Progress, lists and charts
 
 | ID | Revision | Symptom and conditions | Status | Issue, PR or evidence |
